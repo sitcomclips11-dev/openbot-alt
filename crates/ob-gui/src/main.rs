@@ -22,6 +22,9 @@ static STATUS_UNTIL: AtomicI64 = AtomicI64::new(0);
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
+fn truncate_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
 fn flash_status(ui_w: &slint::Weak<MainWindow>, msg: String) {
     STATUS_UNTIL.store(now_ms() + 4500, Ordering::SeqCst);
     let ui_c = ui_w.clone();
@@ -343,6 +346,7 @@ pub struct NotchState {
     pub title: String,
     pub subtitle: String,
     pub ear_mood: String,
+    pub greeting_on: bool, // Settings → Dynamic Island → Greeting
     pub w: f64, pub h: f64,
     pub vw: f64, pub vh: f64,
     pub hovered: bool,
@@ -358,7 +362,7 @@ pub struct NotchState {
 impl Default for NotchState {
     fn default() -> Self {
         let now = Instant::now();
-        Self { mode: "idle".into(), title: "OpenBot Alt".into(), subtitle: String::new(), ear_mood: String::new(),
+        Self { mode: "idle".into(), title: "OpenBot Alt".into(), subtitle: String::new(), ear_mood: String::new(), greeting_on: true,
             w: 268.0, h: 32.0, vw: 0.0, vh: 0.0, hovered: false, hover_since: None, leave_since: None,
             click_expanded: false, center_x: 0, top_y: 0, positioned: false, started: now, last_step: now }
     }
@@ -440,7 +444,7 @@ impl NotchState {
         // greeting (idle only) / badge (other modes)
         let t = self.started.elapsed().as_secs_f64();
         let idle = self.mode == "idle";
-        notch.set_greeting_visible(idle);
+        notch.set_greeting_visible(idle && self.greeting_on);
         if idle {
             let (emoji, rot, sy) = greeting_at(t);
             notch.set_greeting(emoji.into());
@@ -510,6 +514,7 @@ pub struct DockState {
     pub open_index: usize,
     pub seat_count: usize,
     pub hovered: bool,
+    pub tuck_enabled: bool, // Settings → Agent dock → Hide when not in use
     pub w: f64,
     pub h: f64,
 }
@@ -517,7 +522,7 @@ impl DockState {
     fn step(&mut self, dock: &DockWindow) {
         let n = self.seat_count.max(1);
         let seats_h = ((n.min(8) + 1) as f64) * 54.0 + 20.0;
-        let collapsed = self.open_id.is_none() && !self.hovered;
+        let collapsed = self.tuck_enabled && self.open_id.is_none() && !self.hovered;
         let (tw, th) = if self.open_id.is_some() { (502.0, 640.0) } else { (64.0, seats_h) };
         dock.set_dock_shift(if collapsed { 46.0 } else { 0.0 });
         if self.w == 0.0 { self.w = tw; self.h = th; }
@@ -674,8 +679,11 @@ fn main() {
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     if let Ok(sec) = std::env::var("OPENBOT_GUI_SECTION") {
         ui.set_page("settings".into());
-        ui.set_settings_section(sec.into());
+        ui.set_settings_section(if sec == "stt" || sec == "tts" { "voice".into() } else { sec.into() });
     }
+    let boot_cfg = ob_core::Config::load_or_default();
+    let keep_bg = boot_cfg.keep_running_in_background;
+    let show_tray = boot_cfg.show_tray;
     let notch = NotchWindow::new().expect("notch window");
     notch.show().expect("notch show");
     let notch_state = Arc::new(std::sync::Mutex::new(NotchState::default()));
@@ -745,10 +753,12 @@ fn main() {
     // tray backend is unavailable we degrade: close quits the GUI instead of
     // stranding the user with hidden windows and no way back (previously
     // AppTray::new().expect() panicked in exactly that situation).
-    let tray_opt = match AppTray::new() {
-        Ok(t) => Some(t),
-        Err(e) => { tracing::warn!("system tray unavailable ({e}); close will quit the GUI"); None }
-    };
+    let tray_opt = if show_tray {
+        match AppTray::new() {
+            Ok(t) => Some(t),
+            Err(e) => { tracing::warn!("system tray unavailable ({e}); close will quit the GUI"); None }
+        }
+    } else { None };
     let tray_ok = tray_opt.is_some();
     if let Some(tray) = &tray_opt {
         let ui_w = ui.as_weak();
@@ -766,7 +776,7 @@ fn main() {
         let notch_w = notch.as_weak();
         let dock_w = dock.as_weak();
         ui.window().on_close_requested(move || {
-            if tray_ok {
+            if tray_ok && keep_bg {
                 // Hide ALL windows — leaving notch/dock floating with the main
                 // window gone was the old behaviour.
                 if let Some(ui) = ui_w.upgrade() { let _ = ui.hide(); }
@@ -861,6 +871,7 @@ fn main() {
             let mut tick = 0u64;
             let mut last_msg_key = String::new();
             let mut scroll_seq: i32 = 0;
+            let mut last_spoken_id: Option<String> = None;
             if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG start base={} toklen={}", client.base, client.token.len()); }
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(900)).await;
@@ -915,6 +926,8 @@ fn main() {
                 let settings_v = client.get("/api/settings").await.unwrap_or(json!({}));
 
                 let mood_name = derive_mood(&messages_v);
+                // Settings → Notifications → Task replies gates the "responded" flash.
+                let mood_name = if !settings_v.get("notify_task_replies").and_then(|v| v.as_bool()).unwrap_or(true) && mood_name == "responded" { "idle" } else { mood_name };
                 let (shape, expr_id, color) = sel_agent.as_ref().map(|a| (
                     a.get("avatar_shape").and_then(|s| s.as_str()).unwrap_or("cercle").to_string(),
                     a.get("avatar_expression").and_then(|s| s.as_str()).unwrap_or("neutre").to_string(),
@@ -943,6 +956,7 @@ fn main() {
                 let base_c = base.clone();
                 // dock seats: one bot per agent (all bots, upstream AgentDock)
                 let mut seat_data: Vec<(String, String, String, String, String, String, String, slint::Color, String)> = Vec::new();
+                let mut seat_msgs_counts: Vec<(String, String, i32, i32)> = Vec::new();
                 for a in agents_v.iter().take(8) {
                     let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let aname = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -952,6 +966,9 @@ fn main() {
                     let amsgs = client.get(&format!("/api/agents/{aid}/messages")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                     let amood = derive_mood(&amsgs);
                     let last_text = amsgs.last().map(|m| m.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string()).unwrap_or_default();
+                    seat_msgs_counts.push((aid.clone(), aname.clone(),
+                        amsgs.iter().filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("user")).count() as i32,
+                        amsgs.iter().filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant")).count() as i32));
                     let (b, e1, e2, ec) = seat_bot_paths(&ashape, &aexpr, &acolor, Mood::from_str(amood), tick as f64 * 0.9);
                     seat_data.push((aid, aname, acolor, amood.to_string(), b, e1, e2, ec, last_text));
                 }
@@ -971,6 +988,7 @@ fn main() {
                 };
                 {
                     let mut ds = dock_state_poll.lock().unwrap();
+                    ds.tuck_enabled = settings_v.get("dock_tuck").and_then(|v| v.as_bool()).unwrap_or(true);
                     ds.seat_count = seat_data.len();
                     if let Some(oid) = ds.open_id.clone() {
                         ds.open_index = agents_v.iter().position(|a| a.get("id").and_then(|v| v.as_str()) == Some(oid.as_str())).unwrap_or(0);
@@ -984,9 +1002,57 @@ fn main() {
                     let lbl = if tunnel_v.get("tailscale_connected").and_then(|v| v.as_bool()).unwrap_or(false) { "Tailscale (your tailnet)" } else { "Tailscale" };
                     servers_data.push((lbl.to_string(), u.to_string(), client.base == u, "vpn_lock".to_string()));
                 }
-                let agents_rc = agents_v.clone(); let harnesses_rc = harnesses_v.clone(); let models_rc = models_v.clone();
+                let harnesses_rc = harnesses_v.clone(); let models_rc = models_v.clone();
                 let messages_rc = messages_v.clone(); let notch_rc = notch_v.clone(); let stt_rc = stt_v.clone(); let stt_models_rc = stt_models_v.clone(); let tts_engines_rc = tts_engines_v.clone(); let settings_rc = settings_v.clone();
                 let mood_by_id: std::collections::HashMap<String, String> = seat_data.iter().map(|r| (r.0.clone(), r.3.clone())).collect();
+                let preview_by_id: std::collections::HashMap<String, String> = seat_data.iter().map(|r| (r.0.clone(), r.8.clone())).collect();
+                // Sort chats per Settings → General (unread groups first / recent / manual).
+                let sort_mode = settings_v.get("sort_chats").and_then(|v| v.as_str()).unwrap_or("unread").to_string();
+                let mut agents_sorted = agents_v.clone();
+                {
+                    let mood_rank = |m: &str| match m { "failed" => 0, "waiting" => 1, "working" => 2, "responded" => 3, _ => 4 };
+                    let previews = preview_by_id.clone();
+                    if sort_mode == "unread" {
+                        agents_sorted.sort_by_key(|a| {
+                            let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            mood_rank(mood_by_id.get(aid).map(|s| s.as_str()).unwrap_or("idle"))
+                        });
+                    } else if sort_mode == "recent" {
+                        agents_sorted.sort_by_key(|a| {
+                            let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            if previews.get(aid).map(|s| !s.trim().is_empty()).unwrap_or(false) { 0 } else { 1 }
+                        });
+                    }
+                }
+                let agents_rc = agents_sorted;
+                let usage_data: Vec<(String, String, i32, i32)> = seat_msgs_counts.iter().map(|(id, name, u, a)| (id.clone(), name.clone(), *u, *a)).collect();
+                let files_v = if sel.is_empty() { vec![] } else { client.get(&format!("/api/agents/{sel}/files")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default() };
+                let voice_on = std::fs::read_to_string(ob_core::data_dir().join("voice-replies.txt")).map(|s| s.trim() == "on").unwrap_or(false);
+                // voice-replies: speak newly-arrived assistant messages
+                {
+                    let last_asst = messages_v.iter().rev().find(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant"));
+                    if let Some(lm) = last_asst {
+                        let lid = lm.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        if !lid.is_empty() {
+                            if last_spoken_id.is_none() { last_spoken_id = Some(lid); }
+                            else if last_spoken_id.as_deref() != Some(lid.as_str()) {
+                                last_spoken_id = Some(lid);
+                                if voice_on {
+                                    let text_speak = truncate_chars(lm.get("text").and_then(|v| v.as_str()).unwrap_or(""), 600);
+                                    let engine_s = settings_v.get("tts_engine").and_then(|v| v.as_str()).unwrap_or("kokoro").to_string();
+                                    let voice_s = settings_v.get("tts_voice").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let client_s = Client { base: client.base.clone(), token: client.token.clone(), http: reqwest::Client::new() };
+                                    tokio::spawn(async move {
+                                        let speed_s = settings_v.get("tts_speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                        if let Some(bytes) = client_s.post_raw_auth("/api/tts/speak", json!({"engine": engine_s, "voice": voice_s, "speed": speed_s, "text": text_speak})).await {
+                                            let _ = tokio::task::spawn_blocking(move || { let _ = play_wav(&bytes, "openbot-voice-reply.wav"); }).await;
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
                 let sel_harness_c = harness_of.clone();
                 let sel_model_c = sel_agent.as_ref().and_then(|a| a.get("model")).and_then(|m| m.as_str()).unwrap_or("").to_string();
                 let status_fresh = now_ms() < STATUS_UNTIL.load(Ordering::SeqCst);
@@ -999,7 +1065,16 @@ fn main() {
                 let _ = slint::invoke_from_event_loop(move || {
                     if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG invoke entered ui={} notch={}", ui_c.upgrade().is_some(), notch_c.upgrade().is_some()); }
                     if let (Some(ui), Some(notch)) = (ui_c.upgrade(), notch_c.upgrade()) {
-                        ui.set_agents(slint::ModelRc::new(slint::VecModel::from(agents_rc.iter().map(|a| AgentRow {
+                        // Sidebar filter (search query + All/Unread tab) applied here
+                        let agent_q = ui.get_agent_query().to_string().to_lowercase();
+                        let agents_tab = ui.get_agents_tab().to_string();
+                        ui.set_agents(slint::ModelRc::new(slint::VecModel::from(agents_rc.iter().filter(|a| {
+                            let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            let name_l = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                            let mood = mood_by_id.get(aid).map(|s| s.as_str()).unwrap_or("idle");
+                            (agent_q.is_empty() || name_l.contains(&agent_q))
+                                && (agents_tab != "unread" || matches!(mood, "waiting" | "failed" | "working"))
+                        }).map(|a| AgentRow {
                             id: a.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
                             name: a.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
                             harness: a.get("harness").and_then(|v| v.as_str()).unwrap_or("").into(),
@@ -1007,7 +1082,32 @@ fn main() {
                             color: { let c = a.get("avatar_color").and_then(|v| v.as_str()).unwrap_or("#3b93f0"); let (r, g, b) = hex_rgb(c); slint::Color::from_rgb_u8(r, g, b) },
                             // per-agent mood (was: selected agent's mood on every row)
                             mood: mood_by_id.get(a.get("id").and_then(|v| v.as_str()).unwrap_or("")).map(|s| s.as_str()).unwrap_or("idle").into(),
+                            preview: preview_by_id.get(a.get("id").and_then(|v| v.as_str()).unwrap_or("")).map(|s| truncate_chars(s.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 44)).unwrap_or_default().into(),
                         }).collect::<Vec<_>>())));
+                        ui.set_usage_rows(slint::ModelRc::new(slint::VecModel::from(usage_data.iter().map(|(id, name, u, a)| UsageRow {
+                            id: id.clone().into(), name: name.clone().into(),
+                            user_msgs: *u, assistant_msgs: *a, total_msgs: *u + *a,
+                        }).collect::<Vec<_>>())));
+                        ui.set_usage_user(usage_data.iter().map(|r| r.2).sum());
+                        ui.set_usage_assistant(usage_data.iter().map(|r| r.3).sum());
+                        ui.set_usage_total(usage_data.iter().map(|r| r.2 + r.3).sum());
+                        ui.set_usage_agents(agents_rc.len() as i32);
+                        ui.set_threads_needs(mood_by_id.values().filter(|m| m.as_str() == "failed").count() as i32);
+                        ui.set_threads_working(mood_by_id.values().filter(|m| m.as_str() == "working").count() as i32);
+                        ui.set_threads_waiting(mood_by_id.values().filter(|m| m.as_str() == "waiting").count() as i32);
+                        let fq = ui.get_files_query().to_string().to_lowercase();
+                        let mut files_sorted: Vec<Value> = files_v.iter().filter(|f| {
+                            fq.is_empty() || f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().contains(&fq)
+                        }).cloned().collect();
+                        if ui.get_files_tab().as_str() == "recent" {
+                            files_sorted.sort_by(|a, b| b.get("modified").and_then(|v| v.as_str()).unwrap_or("").cmp(a.get("modified").and_then(|v| v.as_str()).unwrap_or("")));
+                        }
+                        ui.set_files(slint::ModelRc::new(slint::VecModel::from(files_sorted.iter().map(|f| FileRow {
+                            name: f.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            size: f.get("size").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            modified: f.get("modified").and_then(|v| v.as_str()).unwrap_or("").into(),
+                        }).collect::<Vec<_>>())));
+                        ui.set_voice_replies(voice_on);
                         ui.set_harnesses(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter().map(|h| HarnessRow {
                             id: h.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
                             name: h.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
@@ -1068,6 +1168,14 @@ fn main() {
                             let mut ns = notch_state_c.lock().unwrap();
                             ns.mode = nmode.clone(); ns.title = ntitle.clone(); ns.subtitle = nsub.clone();
                             ns.ear_mood = mood_name.to_string();
+                            ns.greeting_on = settings_rc.get("notch_greeting").and_then(|v| v.as_bool()).unwrap_or(true);
+                        }
+                        // Settings → Dynamic Island: idle visibility + always-on-top
+                        notch.set_notch_on_top(settings_rc.get("notch_on_top").and_then(|v| v.as_bool()).unwrap_or(true));
+                        if nmode == "idle" && !settings_rc.get("notch_idle").and_then(|v| v.as_bool()).unwrap_or(true) {
+                            let _ = notch.hide();
+                        } else {
+                            let _ = notch.show();
                         }
                         notch.set_bot_color(ui.get_bot_color());
                         notch.set_eye_color(ui.get_bot_eye_color());
@@ -1083,6 +1191,30 @@ fn main() {
                         {
                             let bot_style_s = settings_rc.get("bot_style").and_then(|v| v.as_str()).unwrap_or("classic").to_string();
                             ui.set_bot_style(bot_style_s.clone().into());
+                            // behaviour settings (Settings page) — daemon is source of truth
+                            ui.set_send_shortcut(settings_rc.get("send_shortcut").and_then(|v| v.as_str()).unwrap_or("enter").into());
+                            ui.set_sort_chats(settings_rc.get("sort_chats").and_then(|v| v.as_str()).unwrap_or("unread").into());
+                            ui.set_compact_actions(settings_rc.get("compact_actions").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_show_steps(settings_rc.get("show_steps").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_notify_failures(settings_rc.get("notify_failures").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_notify_task_replies(settings_rc.get("notify_task_replies").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_startup_on(settings_rc.get("launch_at_startup").and_then(|v| v.as_bool()).unwrap_or(false));
+                            ui.set_show_tray_setting(settings_rc.get("show_tray").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_notch_idle(settings_rc.get("notch_idle").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_notch_greeting(settings_rc.get("notch_greeting").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_notch_on_top(settings_rc.get("notch_on_top").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_dock_visible(settings_rc.get("dock_visible").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_dock_tuck(settings_rc.get("dock_tuck").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_hour_checks(settings_rc.get("hour_checks").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_keep_bg_setting(settings_rc.get("keep_running_in_background").and_then(|v| v.as_bool()).unwrap_or(true));
+                            ui.set_tts_speed(settings_rc.get("tts_speed").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32);
+                            if !ui.get_default_model_dirty() {
+                                ui.set_default_model_text(settings_rc.get("default_model").and_then(|v| v.as_str()).unwrap_or("").into());
+                            }
+                            let def_h = settings_rc.get("default_harness").and_then(|v| v.as_str()).unwrap_or("opencode");
+                            ui.set_default_harness_index(harnesses_rc.iter().position(|h| h.get("id").and_then(|v| v.as_str()) == Some(def_h)).map(|i| i as i32).unwrap_or(0));
+                            ui.set_data_dir(ob_core::data_dir().display().to_string().into());
+                            ui.set_workspace_path(sel_agent.as_ref().and_then(|a| a.get("workspace")).and_then(|v| v.as_str()).unwrap_or("").into());
                             // colour theme: daemon setting is the source of truth
                             ui.set_theme_dark(settings_rc.get("theme").and_then(|v| v.as_str()).unwrap_or("dark") != "light");
                             ui.set_groq_key_set(settings_rc.get("groq_key_set").and_then(|v| v.as_bool()).unwrap_or(false));
@@ -1128,6 +1260,7 @@ fn main() {
                             label: label.clone().into(), url: url.clone().into(), active: *active, kind: kind.clone().into(),
                         }).collect::<Vec<_>>())));
                         if let Some(dock) = dock_c.upgrade() {
+                            if settings_rc.get("dock_visible").and_then(|v| v.as_bool()).unwrap_or(true) { let _ = dock.show(); } else { let _ = dock.hide(); }
                             dock.set_seats(slint::ModelRc::new(slint::VecModel::from(seat_data.iter().map(|(id, name, color, mood_s, b1, e1, e2, ec, _last)| SeatRow {
                                 id: id.clone().into(), name: name.clone().into(),
                                 color: { let (r, g, bb) = hex_rgb(color); slint::Color::from_rgb_u8(r, g, bb) },
@@ -1390,10 +1523,10 @@ fn main() {
     {
         let ui_w = ui.as_weak();
         let speak = |ui_w: slint::Weak<MainWindow>, voice_arg: String, text: String| {
-            let (engine, voice) = ui_w.upgrade().map(|u| {
+            let (engine, voice, speed) = ui_w.upgrade().map(|u| {
                 let v = if voice_arg.is_empty() { u.get_tts_voice_selected().to_string() } else { voice_arg.clone() };
-                (u.get_tts_engine_selected().to_string(), v)
-            }).unwrap_or_else(|| ("kokoro".into(), String::new()));
+                (u.get_tts_engine_selected().to_string(), v, u.get_tts_speed())
+            }).unwrap_or_else(|| ("kokoro".into(), String::new(), 1.0));
             let ui_c = ui_w.clone();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
@@ -1401,7 +1534,7 @@ fn main() {
                     rt.block_on(async move {
                         let client = current_client();
                         let resp = client.post_raw_auth("/api/tts/speak", json!({
-                            "engine": engine, "voice": voice, "speed": 1.0, "text": text
+                            "engine": engine, "voice": voice, "speed": speed, "text": text
                         })).await;
                         let msg = match resp {
                             Some(bytes) if bytes.len() > 44 => play_wav(&bytes, "openbot-speak.wav"),
@@ -1498,22 +1631,25 @@ fn main() {
     }
     {
         let ui_w = ui.as_weak();
-        ui.on_create_agent(move |name, harness, model, instructions| {
+        ui.on_create_agent(move |name, harness, model, instructions, color, shape| {
             let ui_c = ui_w.clone();
-            let name_s = name.to_string();
+            let name_s = if name.trim().is_empty() { "New agent".to_string() } else { name.to_string() };
             let harness_s = if harness.is_empty() { "opencode".to_string() } else { harness.to_string() };
             let model_s = model.to_string();
             let instr_s = instructions.to_string();
+            let color_hex = format!("#{:02x}{:02x}{:02x}", color.red(), color.green(), color.blue());
+            let shape_s = shape.to_string();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 if let Ok(rt) = rt {
                     rt.block_on(async move {
                         let client = current_client();
                         let seed = format!("agent-{}-{}", name_s.to_lowercase().replace(' ', "-"), now_ms() / 1000);
-                        let seeded = seeded_profile(&seed, None, None);
+                        let seeded = seeded_profile(&seed, None, Some(&color_hex));
+                        let shape_final = if shape_s.is_empty() { seeded.shape.clone() } else { shape_s.clone() };
                         let a = json!({"id": "", "name": name_s, "instructions": instr_s, "harness": harness_s,
                             "model": model_s, "reasoning_effort": "medium", "workspace": "", "avatar_seed": seed,
-                            "avatar_hue": null, "avatar_color": seeded.color, "avatar_shape": seeded.shape,
+                            "avatar_hue": null, "avatar_color": color_hex, "avatar_shape": shape_final,
                             "avatar_expression": seeded.expression, "created_at": 0, "archived": false});
                         match client.post("/api/agents", a).await {
                             Some(created) => {
@@ -1528,6 +1664,177 @@ fn main() {
                                 flash_status(&ui_c, format!("Agent '{name_s}' created"));
                             }
                             None => flash_status(&ui_c, "Could not create agent — daemon unreachable".into()),
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    // ----- settings page callbacks (generic field setter + search + startup + updates) -----
+    {
+        let w1 = ui.as_weak();
+        ui.on_settings_set(move |key, value| {
+            let v = value.to_string();
+            let json_v = if v == "true" { json!(true) } else if v == "false" { json!(false) }
+                else if let Ok(f) = v.parse::<f64>() { json!(f) } else { json!(v) };
+            spawn_action(&w1, "/api/settings", Some(json!({key.to_string(): json_v})), "Setting saved");
+        });
+        let w2 = ui.as_weak();
+        ui.on_settings_search(move |q| {
+            let ql = q.to_string().to_lowercase();
+            let known: &[(&str, &str)] = &[
+                ("general", "general"), ("appearance", "appearance"), ("notification", "notifications"),
+                ("voice", "voice"), ("speech", "voice"), ("tts", "voice"), ("stt", "voice"), ("keyboard", "keyboard"),
+                ("app behavior", "appbehavior"), ("startup", "appbehavior"), ("tray", "appbehavior"),
+                ("dynamic island", "island"), ("notch", "island"), ("agent dock", "dock"), ("dock", "dock"),
+                ("update", "updates"), ("provider", "providers"), ("network", "network"), ("tunnel", "network"),
+                ("cloudflare", "network"), ("tailscale", "network"), ("pair", "network"), ("about", "about"),
+                ("personality", "personality"), ("default", "agentdefaults"), ("storage", "storage"), ("server", "local-general"),
+            ];
+            if let Some((_, sec)) = known.iter().find(|(pat, _)| ql.contains(pat)) {
+                if let Some(u) = w2.upgrade() {
+                    // local-mode sections keep the local nav; everything else goes back to user nav
+                    let local_secs = ["providers", "network", "about", "personality", "agentdefaults", "storage", "local-general"];
+                    u.set_settings_mode(if local_secs.contains(sec) { "local".into() } else { "user".into() });
+                    u.set_settings_section(sec.to_string().into());
+                }
+            } else {
+                flash_status(&w2, format!("No setting matching '{q}'"));
+            }
+        });
+        let w3 = ui.as_weak();
+        ui.on_startup_toggle(move |on| {
+            let ui_c = w3.clone();
+            std::thread::spawn(move || {
+                let exe = std::env::current_exe().unwrap_or_default();
+                let dir = ob_core::config_dir().join("autostart");
+                let file = dir.join("openbot-gui.desktop");
+                let ok = if on {
+                    std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&file,
+                        format!("[Desktop Entry]\nType=Application\nName=OpenBot Alt\nComment=OpenBot Alt desktop GUI\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", exe.display())).is_ok()
+                } else {
+                    let _ = std::fs::remove_file(&file);
+                    !file.exists()
+                };
+                flash_status(&ui_c, if ok {
+                    if on { "Launch at startup enabled".into() } else { "Launch at startup disabled".into() }
+                } else { "Startup toggle failed (cannot write autostart file)".into() });
+            });
+            spawn_action(&w3, "/api/settings", Some(json!({"launch_at_startup": on})), "Startup setting");
+        });
+        let w4 = ui.as_weak();
+        ui.on_check_all_updates(move || {
+            let ui_c = w4.clone();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async move {
+                        let client = current_client();
+                        let harnesses = client.get("/api/harnesses").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                        let mut checked = 0;
+                        let mut available: Vec<String> = Vec::new();
+                        for h in &harnesses {
+                            if h.get("installed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                if let Some(id) = h.get("id").and_then(|v| v.as_str()) {
+                                    checked += 1;
+                                    if let Some(info) = client.post(&format!("/api/harnesses/{id}/check-update"), json!({})).await {
+                                        if info.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                            available.push(id.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let msg = if available.is_empty() {
+                            format!("All {checked} installed harness(es) up to date")
+                        } else {
+                            format!("Updates available: {} (download from Providers)", available.join(", "))
+                        };
+                        flash_status(&ui_c, msg);
+                    });
+                }
+            });
+        });
+    }
+
+    // ----- misc window/system callbacks (header pin, attach, voice replies, links) -----
+    {
+        let ui_w = ui.as_weak();
+        ui.on_window_pin(move |on| {
+            // always-on-top is bound in Slint (root.pinned); this only flashes feedback.
+            flash_status(&ui_w, if on { "Window pinned on top".into() } else { "Window unpinned".into() });
+        });
+        let ui_w2 = ui.as_weak();
+        ui.on_open_url(move |url| {
+            let url = url.to_string();
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new("xdg-open").arg(&url).spawn()
+                    .or_else(|_| std::process::Command::new("open").arg(&url).spawn());
+            });
+            let _ = &ui_w2;
+        });
+        let ui_w3 = ui.as_weak();
+        ui.on_attach_file(move || {
+            let ui_c = ui_w3.clone();
+            std::thread::spawn(move || {
+                let picker = if std::process::Command::new("zenity").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false) {
+                    Some(("zenity", vec!["--file-selection", "--title=Attach file"]))
+                } else if std::process::Command::new("kdialog").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false) {
+                    Some(("kdialog", vec!["--getopenfilename", "."]))
+                } else { None };
+                match picker {
+                    Some((bin, args)) => {
+                        match std::process::Command::new(bin).args(&args).output() {
+                            Ok(out) if out.status.success() => {
+                                let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                                if !path.is_empty() {
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(u) = ui_c.upgrade() {
+                                            let cur = u.get_composer_text().to_string();
+                                            u.set_composer_text(if cur.is_empty() { path.into() } else { format!("{cur} {path}").into() });
+                                        }
+                                    });
+                                }
+                            }
+                            _ => flash_status(&ui_c, "File picker cancelled".into()),
+                        }
+                    }
+                    None => flash_status(&ui_c, "No file picker found (install zenity or kdialog)".into()),
+                }
+            });
+        });
+        let ui_w4 = ui.as_weak();
+        ui.on_voice_replies_toggled(move || {
+            let f = ob_core::data_dir().join("voice-replies.txt");
+            let on = std::fs::read_to_string(&f).map(|s| s.trim() == "on").unwrap_or(false);
+            let _ = std::fs::write(&f, if on { "off" } else { "on" });
+            if let Some(u) = ui_w4.upgrade() { u.set_voice_replies(!on); }
+            flash_status(&ui_w4, if on { "Voice replies off".into() } else { "Voice replies on — new answers will be read aloud".into() });
+        });
+        let ui_w5 = ui.as_weak();
+        ui.on_open_file(move |name| {
+            let ui_c = ui_w5.clone();
+            let name = name.to_string();
+            std::thread::spawn(move || {
+                if name.contains('/') || name.contains('\\') || name.contains("..") {
+                    flash_status(&ui_c, "Invalid file name".into());
+                    return;
+                }
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async move {
+                        let client = current_client();
+                        let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).map(|s| s.trim().to_string()).unwrap_or_default();
+                        let agents = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                        let ws = agents.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(sel.as_str()))
+                            .and_then(|a| a.get("workspace")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        if ws.is_empty() {
+                            flash_status(&ui_c, "No workspace for selected agent".into());
+                        } else {
+                            let path = format!("{ws}/{name}");
+                            let _ = std::process::Command::new("xdg-open").arg(&path).spawn()
+                                .or_else(|_| std::process::Command::new("open").arg(&path).spawn());
                         }
                     });
                 }

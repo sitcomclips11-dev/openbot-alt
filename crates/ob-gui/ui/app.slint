@@ -57,7 +57,9 @@ export component BloubBot {
     }
 }
 
-export struct AgentRow { id: string, name: string, harness: string, model: string, color: color, mood: string }
+export struct AgentRow { id: string, name: string, harness: string, model: string, color: color, mood: string, preview: string }
+export struct UsageRow { id: string, name: string, user-msgs: int, assistant-msgs: int, total-msgs: int }
+export struct FileRow { name: string, size: string, modified: string }
 export struct HarnessRow { id: string, name: string, installed: bool, version: string, latest: string, update: bool, source: string, active: bool, installable: bool }
 export struct ModelRow { id: string, harness: string, source: string, is-free: bool }
 export struct ChatRow { id: string, role: string, text: string, status: string }
@@ -142,14 +144,69 @@ component ActionButton inherits Rectangle {
     touch := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
 }
 
+// iOS-style toggle switch (original settings pattern).
+component ToggleSwitch inherits Rectangle {
+    in property <bool> on: false;
+    callback toggled(bool);
+    width: 44px; height: 26px; border-radius: 13px;
+    background: root.on ? Theme.accent : Theme.bg-active;
+    animate background { duration: 150ms; }
+    Rectangle {
+        width: 20px; height: 20px; border-radius: 10px; background: #ffffff;
+        x: root.on ? parent.width - 23px : 3px; y: 3px;
+        animate x { duration: 150ms; }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
+}
+
+// Label + description left, control right (original settings row pattern).
+component SetRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> desc: "";
+    spacing: 16px;
+    VerticalLayout {
+        spacing: 2px; horizontal-stretch: 1; alignment: center;
+        Text { text: root.label; color: Theme.text-primary; font-size: 13px; font-weight: 600; }
+        if root.desc != "": Text { text: root.desc; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
+    }
+    VerticalLayout { alignment: center; @children }
+}
+
+// Segmented option picker.
+component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> active: 0;
+    callback picked(int);
+    height: 34px; border-radius: 10px; background: Theme.bg-input;
+    HorizontalLayout {
+        padding: 4px; spacing: 4px;
+        for opt[i] in root.options: Rectangle {
+            horizontal-stretch: 1; border-radius: 8px;
+            background: i == root.active ? Theme.accent : transparent;
+            Text { text: opt; color: i == root.active ? #ffffff : Theme.text-secondary; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "OpenBot Alt";
     preferred-width: 1320px;
     preferred-height: 820px;
+    min-width: 1020px;
+    min-height: 640px;
     background: Theme.bg-app;
+    always-on-top: root.pinned;
     // Rust/settings-driven theme switch forwarded into the Theme global palette.
     in-out property <bool> theme-dark: true;
     changed theme-dark => { Theme.dark = root.theme-dark; }
+    changed new-agent-open => {
+        if (root.new-agent-open) {
+            root.na-harness-index = root.default-harness-index;
+            root.na-model-text = root.default-model-text;
+        }
+    }
+    // (Escape handling lives on the focused inputs: composer + dialog fields.)
 
     in property <[AgentRow]> agents;
     in property <[HarnessRow]> harnesses;
@@ -199,6 +256,53 @@ export component MainWindow inherits Window {
     in property <string> selected-model: "";
     in property <[string]> harness-ids;
     in-out property <bool> new-agent-open: false;
+    in-out property <string> agent-query: "";
+    in-out property <string> agents-tab: "all"; // all | unread
+    in-out property <string> composer-text: "";
+    in-out property <string> threads-text: "";
+    in-out property <bool> voice-replies: false;
+    in-out property <bool> model-menu-open: false;
+    in-out property <bool> pinned: false;
+    in-out property <bool> rail-more-open: false;
+    in-out property <bool> help-open: false;
+    in-out property <string> files-tab: "all"; // all | recent
+    in-out property <string> files-query: "";
+    in-out property <string> settings-mode: "user"; // user | local
+    in-out property <string> settings-query: "";
+    in property <string> send-shortcut: "enter";
+    in property <string> sort-chats: "unread";
+    in property <bool> compact-actions: true;
+    in property <bool> show-steps: true;
+    in property <bool> notify-failures: true;
+    in property <bool> notify-task-replies: true;
+    in property <bool> startup-on: false;
+    in property <bool> show-tray-setting: true;
+    in property <bool> notch-idle: true;
+    in property <bool> notch-greeting: true;
+    in property <bool> notch-on-top: true;
+    in property <bool> dock-visible: true;
+    in property <bool> dock-tuck: true;
+    in property <bool> hour-checks: true;
+    in property <bool> keep-bg-setting: true;
+    in property <float> tts-speed: 1.0;
+    in property <string> default-model-text: "";
+    in-out property <bool> default-model-dirty: false;
+    in property <int> default-harness-index: 0;
+    in-out property <int> na-harness-index: 0;
+    in-out property <string> na-model-text: "";
+    in property <string> data-dir: "";
+    in property <string> workspace-path: "";
+    in-out property <color> na-color: #e5484d;
+    in-out property <string> na-shape: "cercle";
+    in property <[UsageRow]> usage-rows;
+    in property <int> usage-total: 0;
+    in property <int> usage-user: 0;
+    in property <int> usage-assistant: 0;
+    in property <int> usage-agents: 0;
+    in property <int> threads-needs: 0;
+    in property <int> threads-working: 0;
+    in property <int> threads-waiting: 0;
+    in property <[FileRow]> files;
     in property <string> app-version: "";
     in-out property <bool> sidebar-open: true;
     in-out property <bool> pair-open: false;
@@ -207,7 +311,7 @@ export component MainWindow inherits Window {
     in property <int> pair-qr-w: 0;
     in property <int> pair-qr-h: 0;
     in property <[ServerRow]> servers;
-    in property <string> page: "chat";
+    in-out property <string> page: "chat";
     in property <string> settings-section: "appearance";
     in property <[SttModelRow]> stt-models;
     in property <bool> groq-key-set;
@@ -234,7 +338,7 @@ export component MainWindow inherits Window {
     callback pair-code-requested(bool); // force=true: always mint (New code button)
     callback bot-clicked();
     callback switch-server(string);
-    callback create-agent(string, string, string, string); // name, harness, model, instructions
+    callback create-agent(string, string, string, string, color, string); // name, harness, model, instructions, color, shape
     callback delete-agent(string);
     callback delete-message(string);
     callback retry-message(string);
@@ -260,6 +364,15 @@ export component MainWindow inherits Window {
     callback shape-set(string);
     callback color-set(color);
     callback expr-set(string);
+    callback open-url(string);
+    callback attach-file();
+    callback voice-replies-toggled();
+    callback window-pin(bool);
+    callback open-file(string);
+    callback settings-set(string, string);
+    callback settings-search(string);
+    callback startup-toggle(bool);
+    callback check-all-updates();
     // Rust bumps this when the conversation grows; the ScrollView's local
     // changed-handler scrolls the newest message into view.
     in property <int> scroll-signal: 0;
@@ -267,42 +380,74 @@ export component MainWindow inherits Window {
     HorizontalLayout {
         // ---------- icon rail (far-left, upstream parity) ----------
         Rectangle {
-            width: 56px;
+            width: 52px;
             background: Theme.bg-rail;
             Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: Theme.border-subtle; }
             VerticalLayout {
                 width: 100%; height: 100%;
-                padding: 8px; spacing: 6px;
-                // bot logo -> back to chat
+                padding: 6px; spacing: 4px;
+                // bot logo -> chat (original rail order)
                 IconButton {
                     box: 40px; box-bg: Theme.accent; box-hover: Theme.accent-strong;
                     Icon { name: "smart_toy"; size: 24px; tint: #ffffff; vertical-stretch: 0; }
                     clicked => { root.close-settings(); }
                 }
-                // new agent (opens the create-agent dialog)
+                // workflows (templates)
                 IconButton {
-                    box: 40px; box-active: root.new-agent-open;
-                    Icon { name: "add"; size: 22px; tint: Theme.text-secondary; vertical-stretch: 0; }
-                    clicked => { root.new-agent-open = true; }
+                    box: 40px; box-active: root.page == "workflows";
+                    Icon { name: "hub"; size: 21px; tint: root.page == "workflows" ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                    clicked => { root.page = "workflows"; }
                 }
-                // chat (main page)
+                // threads (hand-off inbox)
                 IconButton {
-                    box: 40px; box-active: root.page == "chat";
-                    Icon { name: "forum"; size: 21px; tint: root.page == "chat" ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
-                    clicked => { root.close-settings(); }
+                    box: 40px; box-active: root.page == "threads";
+                    Icon { name: "list"; size: 21px; tint: root.page == "threads" ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                    clicked => { root.page = "threads"; }
                 }
-                // toggle sidebar
+                // usage
                 IconButton {
-                    box: 40px; box-active: root.sidebar-open;
-                    Icon { name: "menu"; size: 21px; tint: root.sidebar-open ? Theme.text-secondary : Theme.text-faint; vertical-stretch: 0; }
-                    clicked => { root.sidebar-open = !root.sidebar-open; }
+                    box: 40px; box-active: root.page == "usage";
+                    Icon { name: "monitoring"; size: 21px; tint: root.page == "usage" ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                    clicked => { root.page = "usage"; }
+                }
+                // files library
+                IconButton {
+                    box: 40px; box-active: root.page == "files";
+                    Icon { name: "folder"; size: 21px; tint: root.page == "files" ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                    clicked => { root.page = "files"; }
+                }
+                // more (quick actions popover)
+                IconButton {
+                    box: 40px; box-active: root.rail-more-open;
+                    Icon { name: "more_horiz"; size: 21px; tint: Theme.text-muted; vertical-stretch: 0; }
+                    clicked => { root.rail-more-open = !root.rail-more-open; root.help-open = false; }
                 }
                 Rectangle { vertical-stretch: 1; }
-                // help / about
+                // usage quick-jump with count badge (original credits slot)
+                Rectangle {
+                    width: 40px; height: 40px; vertical-stretch: 0;
+                    IconButton {
+                        box: 40px; box-active: root.page == "usage";
+                        Icon { name: "flare"; size: 21px; tint: Theme.text-muted; vertical-stretch: 0; }
+                        clicked => { root.page = "usage"; }
+                    }
+                    if root.agents.length > 0: Rectangle {
+                        x: 22px; y: 20px; width: 18px; height: 16px; border-radius: 8px;
+                        background: Theme.accent; border-color: Theme.bg-rail; border-width: 2px;
+                        Text { text: root.agents.length; color: #ffffff; font-size: 9px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                // marketplace -> Providers settings (our analog: harness marketplace)
                 IconButton {
                     box: 40px;
+                    Icon { name: "storefront"; size: 21px; tint: Theme.text-muted; vertical-stretch: 0; }
+                    clicked => { root.open-settings(); root.settings-section-set("providers"); }
+                }
+                // help (popover: about / docs / issues)
+                IconButton {
+                    box: 40px; box-active: root.help-open;
                     Icon { name: "help"; size: 21px; tint: Theme.text-muted; vertical-stretch: 0; }
-                    clicked => { root.open-settings(); root.settings-section-set("about"); }
+                    clicked => { root.help-open = !root.help-open; root.rail-more-open = false; }
                 }
                 // settings gear
                 IconButton {
@@ -318,27 +463,77 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        // ---------- sidebar ----------
-        if root.sidebar-open: Rectangle {
+        // ---------- sidebar (hidden on full-width pages, like upstream) ----------
+        if root.sidebar-open && (root.page == "chat" || root.page == "threads" || root.page == "settings"): Rectangle {
             width: 292px;
             background: Theme.bg-sidebar;
             Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: Theme.border-subtle; }
             VerticalLayout {
                 padding: 14px; spacing: 10px;
-                // title + daemon status dot
+                // search + new-agent (original sidebar pattern)
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { text: "OpenBot Alt"; font-size: 16px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
-                    Rectangle { width: 0px; horizontal-stretch: 1; }
-                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.daemon-ok ? Theme.success : Theme.danger; vertical-stretch: 0; }
+                    Rectangle {
+                        horizontal-stretch: 1; min-width: 0px; height: 36px; border-radius: 10px;
+                        background: Theme.bg-input;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 4px; spacing: 6px;
+                            VerticalLayout { alignment: center; Icon { name: "search"; size: 16px; tint: Theme.text-muted; vertical-stretch: 0; } }
+                            Rectangle {
+                                horizontal-stretch: 1; min-width: 0px;
+                                if root.agent-query == "": Text { x: 2px; y: 10px; text: "Search"; color: Theme.text-faint; font-size: 13px; }
+                                agent-search := TextInput {
+                                    width: 100%; height: 100%;
+                                    text: root.agent-query;
+                                    color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true;
+                                }
+                            }
+                            if root.agent-query != "": IconButton {
+                                box: 26px;
+                                Icon { name: "close"; size: 14px; tint: Theme.text-muted; vertical-stretch: 0; }
+                                clicked => { root.agent-query = ""; }
+                            }
+                            if root.agent-query == "": IconButton {
+                                box: 26px;
+                                Icon { name: "filter_list"; size: 15px; tint: Theme.text-faint; vertical-stretch: 0; }
+                                clicked => { root.agents-tab = root.agents-tab == "all" ? "unread" : "all"; }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 18px; vertical-stretch: 0;
+                        background: Theme.text-primary;
+                        Icon { name: "add"; size: 20px; tint: Theme.bg-app; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.new-agent-open = true; } }
+                    }
                 }
-                Text { text: root.status-line; font-size: 11px; color: Theme.text-muted; wrap: word-wrap; max-height: 28px; }
-                // ----- agents -----
+                // All / Unread tabs + clear-filters tune button
+                HorizontalLayout {
+                    spacing: 14px;
+                    Rectangle {
+                        width: 30px; height: 22px;
+                        HorizontalLayout { alignment: center; Text { text: "All"; color: root.agents-tab == "all" ? Theme.text-primary : Theme.text-muted; font-size: 13px; font-weight: root.agents-tab == "all" ? 700 : 400; vertical-alignment: center; } }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.agents-tab = "all"; } }
+                        if root.agents-tab == "all": Rectangle { y: parent.height - 2px; height: 2px; width: 100%; background: Theme.accent; }
+                    }
+                    Rectangle {
+                        width: 52px; height: 22px;
+                        HorizontalLayout { alignment: center; Text { text: "Unread"; color: root.agents-tab == "unread" ? Theme.text-primary : Theme.text-muted; font-size: 13px; font-weight: root.agents-tab == "unread" ? 700 : 400; vertical-alignment: center; } }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.agents-tab = "unread"; } }
+                        if root.agents-tab == "unread": Rectangle { y: parent.height - 2px; height: 2px; width: 100%; background: Theme.accent; }
+                    }
+                    Rectangle { width: 0px; horizontal-stretch: 1; }
+                    IconButton {
+                        box: 26px;
+                        Icon { name: "tune"; size: 16px; tint: Theme.text-muted; vertical-stretch: 0; }
+                        clicked => { root.agent-query = ""; root.agents-tab = "all"; }
+                    }
+                }
+                // daemon status (slim)
                 HorizontalLayout {
                     spacing: 6px;
-                    SectionLabel { icon-name: "smart_toy"; label: "AGENTS"; }
-                    Rectangle { width: 0px; horizontal-stretch: 1; }
-                    Text { text: root.agents.length; color: Theme.text-faint; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { width: 7px; height: 7px; border-radius: 4px; background: root.daemon-ok ? Theme.success : Theme.danger; vertical-stretch: 0; }
+                    Text { text: root.status-line; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -378,11 +573,11 @@ export component MainWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 1px;
                                     Text { text: a.name; color: Theme.text-primary; font-size: 14px; font-weight: 600; overflow: elide; }
-                                    Text { text: a.harness + " · " + (a.model == "" ? "default model" : a.model); color: Theme.text-muted; font-size: 11px; overflow: elide; }
+                                    Text { text: a.preview == "" ? (a.harness + " · " + (a.model == "" ? "default model" : a.model)) : a.preview; color: Theme.text-muted; font-size: 11px; overflow: elide; }
                                 }
                             }
                         }
-                        if root.agents.length == 0: Text { text: "No agents yet — create one below."; color: Theme.text-faint; font-size: 12px; }
+                        if root.agents.length == 0: Text { text: (root.agent-query != "" || root.agents-tab != "all") ? "No agents match the current filter." : "No agents yet — create one below."; color: Theme.text-faint; font-size: 12px; wrap: word-wrap; }
                     }
                 }
                 // new agent
@@ -536,6 +731,36 @@ export component MainWindow inherits Window {
                         }
                     }
                     Rectangle { width: 0px; horizontal-stretch: 1; }
+                    // model selector (original header pattern) -> popover below
+                    VerticalLayout { alignment: center;
+                    Rectangle {
+                        height: 30px; border-radius: 15px; vertical-stretch: 0; horizontal-stretch: 0;
+                        background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 8px; spacing: 6px; alignment: center;
+                            VerticalLayout { alignment: center; Icon { name: "bolt"; size: 14px; tint: Theme.accent; } }
+                            Text { text: root.selected-model == "" ? (root.selected-harness == "" ? "Default model" : root.selected-harness + " default") : root.selected-model; color: Theme.text-primary; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Icon { name: "keyboard_arrow_down"; size: 15px; tint: Theme.text-faint; } }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.model-menu-open = !root.model-menu-open; } }
+                    }
+                    }
+                    // pin window on top
+                    VerticalLayout { alignment: center;
+                    IconButton {
+                        box: 32px; box-active: root.pinned;
+                        Icon { name: "keep"; size: 17px; tint: root.pinned ? Theme.accent : Theme.text-muted; vertical-stretch: 0; }
+                        clicked => { root.pinned = !root.pinned; root.window-pin(root.pinned); }
+                    }
+                    }
+                    // toggle sidebar (layout button, original header pattern)
+                    VerticalLayout { alignment: center;
+                    IconButton {
+                        box: 32px; box-active: root.sidebar-open;
+                        Icon { name: "dock_to_right"; size: 17px; tint: root.sidebar-open ? Theme.text-secondary : Theme.text-faint; vertical-stretch: 0; }
+                        clicked => { root.sidebar-open = !root.sidebar-open; }
+                    }
+                    }
                     // connection chip -> Network settings
                     VerticalLayout { alignment: center;
                     Rectangle {
@@ -558,6 +783,49 @@ export component MainWindow inherits Window {
                         label: "Pair device"; icon-name: "qr_code_scanner"; vertical-stretch: 0; width: 165px;
                         clicked => { root.pair-open = !root.pair-open; root.pair-code-requested(false); }
                     }
+                    }
+                }
+                // model selector popover (original pattern: provider header + radio list)
+                if root.model-menu-open: Rectangle {
+                    x: parent.width - 336px; y: 76px; width: 316px; height: 340px; clip: true;
+                    border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-strong; border-width: 1px;
+                    VerticalLayout {
+                        padding: 12px; spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Icon { name: "bolt"; size: 18px; tint: Theme.accent; vertical-stretch: 0; }
+                            VerticalLayout {
+                                spacing: 0px;
+                                Text { text: root.selected-harness == "" ? "Harness" : root.selected-harness; color: Theme.text-primary; font-size: 13px; font-weight: 700; }
+                                Text { text: root.selected-model == "" ? "harness default model" : "current model"; color: Theme.text-faint; font-size: 11px; }
+                            }
+                        }
+                        ScrollView {
+                            height: 252px;
+                            VerticalLayout {
+                                spacing: 2px; alignment: start;
+                                for m in root.models: Rectangle {
+                                    height: 32px; border-radius: 8px;
+                                    background: root.selected-model == m.id ? Theme.bg-active : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 8px; spacing: 9px;
+                                        Rectangle {
+                                            width: 15px; height: 15px; border-radius: 8px; vertical-stretch: 0;
+                                            background: root.selected-model == m.id ? Theme.accent : transparent;
+                                            border-color: root.selected-model == m.id ? Theme.accent : Theme.text-faint; border-width: 2px;
+                                            if root.selected-model == m.id: Icon { name: "check"; size: 10px; tint: #ffffff; }
+                                        }
+                                        Text { text: m.id; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                        if m.is-free: Rectangle {
+                                            height: 16px; border-radius: 8px; background: Theme.bg-hover; vertical-stretch: 0;
+                                            HorizontalLayout { padding-left: 6px; padding-right: 6px; Text { text: "Free"; color: Theme.text-muted; font-size: 10px; font-weight: 700; vertical-alignment: center; } }
+                                        }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.set-agent-model(m.id); root.model-menu-open = false; } }
+                                }
+                                if root.models.length == 0: Text { text: "No live models for this harness yet — use the list icon in Providers."; color: Theme.text-faint; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
                     }
                 }
             }
@@ -607,7 +875,7 @@ export component MainWindow inherits Window {
             chat-scroll := ScrollView {
                 vertical-stretch: 1;
                 // Auto-stick to bottom when Rust bumps scroll-signal on new messages.
-                viewport-y: root.scroll-signal == 0 ? 0px : 0px - max(0px, self.viewport-height - self.visible-height);
+                content-y: root.scroll-signal == 0 ? 0px : 0px - max(0px, self.content-height - self.visible-height);
                 VerticalLayout {
                     padding: 20px; spacing: 12px; alignment: start;
                     if root.messages.length == 0: HorizontalLayout {
@@ -643,17 +911,17 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 6px;
                                     Text { text: msg.role == "user" ? "YOU" : "AGENT"; color: msg.role == "user" ? Theme.user-label : Theme.text-faint; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    if msg.status == "running": HorizontalLayout {
+                                    if root.show-steps && msg.status == "running": HorizontalLayout {
                                         spacing: 4px;
                                         Icon { name: "sync"; size: 12px; tint: Theme.link; vertical-stretch: 0; }
                                         Text { text: "working"; color: Theme.link; font-size: 10px; font-weight: 600; vertical-alignment: center; }
                                     }
-                                    if msg.status == "pending": HorizontalLayout {
+                                    if root.show-steps && msg.status == "pending": HorizontalLayout {
                                         spacing: 4px;
                                         Icon { name: "schedule"; size: 12px; tint: Theme.warning; vertical-stretch: 0; }
                                         Text { text: "queued"; color: Theme.warning; font-size: 10px; font-weight: 600; vertical-alignment: center; }
                                     }
-                                    if msg.status == "failed": HorizontalLayout {
+                                    if root.show-steps && msg.status == "failed": HorizontalLayout {
                                         spacing: 4px;
                                         Icon { name: "error"; size: 12px; tint: Theme.danger; vertical-stretch: 0; }
                                         Text { text: "failed"; color: Theme.danger; font-size: 10px; font-weight: 600; vertical-alignment: center; }
@@ -661,7 +929,7 @@ export component MainWindow inherits Window {
                                 }
                                 Text { text: msg.text; color: Theme.text-primary; font-size: 14px; wrap: word-wrap; width: 560px; }
                                 // hover actions: speak (assistant), copy, retry (failed user), delete
-                                if msg-touch.has-hover: HorizontalLayout {
+                                if !root.compact-actions || msg-touch.has-hover: HorizontalLayout {
                                     spacing: 2px;
                                     if msg.role != "user": IconButton {
                                         box: 24px;
@@ -746,6 +1014,53 @@ export component MainWindow inherits Window {
                     background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
                     HorizontalLayout {
                         padding-left: 8px; padding-right: 8px; spacing: 8px;
+                        // attach (original composer pattern: + | text | voice | mic | send)
+                        Rectangle {
+                            width: 42px; height: 42px; border-radius: 21px; vertical-stretch: 0;
+                            background: Theme.bg-hover;
+                            Icon { name: "attach_file"; size: 19px; tint: Theme.text-secondary; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.attach-file(); } }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; min-width: 0px;
+                            if root.composer-text == "" && !msg-input.has-focus: HorizontalLayout {
+                                padding-left: 2px;
+                                Text {
+                                    text: root.selected-agent-name == "" ? "Message your agent…" : "Message " + root.selected-agent-name + "…";
+                                    color: Theme.text-faint; font-size: 14px; vertical-alignment: center;
+                                }
+                                Rectangle { width: 0px; horizontal-stretch: 1; }
+                            }
+                            msg-input := TextInput {
+                                width: 100%; height: 100%;
+                                text: root.composer-text;
+                                color: Theme.text-primary; font-size: 14px;
+                                vertical-alignment: center;
+                                single-line: true;
+                                accepted => {
+                                    if (root.send-shortcut == "enter" && root.composer-text != "") { root.send-message(root.composer-text); root.composer-text = ""; }
+                                }
+                                key-pressed(event) => {
+                                    if (event.text == Key.Escape) {
+                                        root.rail-more-open = false; root.help-open = false; root.model-menu-open = false;
+                                        if (root.dict-listening) { root.stop-dictation(false); }
+                                        return accept;
+                                    }
+                                    if (root.send-shortcut == "ctrl-enter" && event.modifiers.control && event.text == Key.Return && root.composer-text != "") {
+                                        root.send-message(root.composer-text); root.composer-text = "";
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+                        // voice replies toggle (read new answers aloud)
+                        Rectangle {
+                            width: 42px; height: 42px; border-radius: 21px; vertical-stretch: 0;
+                            background: root.voice-replies ? Theme.accent : Theme.bg-hover;
+                            Icon { name: "graphic_eq"; size: 20px; tint: root.voice-replies ? #ffffff : Theme.text-secondary; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.voice-replies-toggled(); } }
+                        }
                         // mic toggle (hold-to-talk on mobile; tap toggles here)
                         Rectangle {
                             width: 42px; height: 42px; border-radius: 21px; vertical-stretch: 0;
@@ -758,35 +1073,15 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            if msg-input.text == "" && !msg-input.has-focus: HorizontalLayout {
-                                padding-left: 2px;
-                                Text {
-                                    text: "Message your agent…";
-                                    color: Theme.text-faint; font-size: 14px; vertical-alignment: center;
-                                }
-                                Rectangle { width: 0px; horizontal-stretch: 1; }
-                            }
-                            msg-input := TextInput {
-                                width: 100%; height: 100%;
-                                color: Theme.text-primary; font-size: 14px;
-                                vertical-alignment: center;
-                                single-line: true;
-                                accepted => {
-                                    if (msg-input.text != "") { root.send-message(msg-input.text); msg-input.text = ""; }
-                                }
-                            }
-                        }
-                        // send
+                        // send (original: white circle, dark arrow)
                         Rectangle {
                             width: 42px; height: 42px; border-radius: 21px; vertical-stretch: 0;
-                            background: send-touch.has-hover ? Theme.accent : Theme.accent-strong;
-                            Icon { name: "arrow_upward"; size: 20px; tint: #ffffff; }
+                            background: send-touch.has-hover ? Theme.bg-active : Theme.text-primary;
+                            Icon { name: "arrow_upward"; size: 20px; tint: Theme.bg-app; }
                             send-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    if (msg-input.text != "") { root.send-message(msg-input.text); msg-input.text = ""; }
+                                    if (root.composer-text != "") { root.send-message(root.composer-text); root.composer-text = ""; }
                                 }
                             }
                         }
@@ -815,53 +1110,120 @@ export component MainWindow inherits Window {
                         Icon { name: "arrow_back"; size: 19px; tint: Theme.text-secondary; vertical-stretch: 0; }
                         clicked => { root.close-settings(); }
                     }
-                    Text { text: "Settings"; font-size: 20px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
+                    Text { text: root.settings-mode == "local" ? "Local" : "Your settings"; font-size: 20px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
                     Rectangle { width: 0px; horizontal-stretch: 1; }
                     Text { text: "openbot-alt " + root.app-version; color: Theme.text-faint; font-size: 12px; vertical-alignment: center; }
                 }
                 HorizontalLayout {
                     spacing: 16px;
                     vertical-stretch: 1;
-                    // sub-navigation
+                    // sub-navigation (original "Your settings" / "Local" lists)
                     Rectangle {
-                        width: 218px;
-                        background: Theme.bg-surface;
-                        border-radius: Theme.r-lg;
-                        border-color: Theme.border-subtle; border-width: 1px;
+                        width: 248px;
+                        background: transparent;
                         VerticalLayout {
                             width: 100%; height: 100%;
-                            padding: 10px;
+                            padding: 4px;
                             spacing: 4px;
-                            for item in ["appearance", "stt", "tts", "providers", "network", "about"]: Rectangle {
-                                height: 40px; border-radius: 10px;
-                                background: root.settings-section == item ? Theme.bg-active : transparent;
-                                if root.settings-section == item: Rectangle {
-                                    width: 3px; height: 22px; border-radius: 2px; background: Theme.accent; x: 0px; y: 9px;
-                                }
+                            Rectangle {
+                                height: 36px; border-radius: 10px; background: Theme.bg-input;
                                 HorizontalLayout {
-                                    padding-left: 12px; padding-right: 10px; spacing: 10px;
-                                    Icon {
-                                        name: item == "appearance" ? "palette" : item == "stt" ? "mic" : item == "tts" ? "text_to_speech" : item == "providers" ? "dns" : item == "network" ? "lan" : "info";
-                                        size: 18px;
-                                        tint: root.settings-section == item ? Theme.text-primary : Theme.text-muted;
-                                        vertical-stretch: 0;
+                                    padding-left: 10px; padding-right: 10px; spacing: 6px;
+                                    VerticalLayout { alignment: center; Icon { name: "search"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; } }
+                                    Rectangle {
+                                        horizontal-stretch: 1; min-width: 0px;
+                                        if root.settings-query == "": Text { x: 2px; y: 10px; text: "Search settings…"; color: Theme.text-faint; font-size: 13px; }
+                                        TextInput {
+                                            width: 100%; height: 100%;
+                                            text: root.settings-query;
+                                            color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true;
+                                            accepted => { root.settings-search(root.settings-query); }
+                                        }
                                     }
-                                    Text {
-                                        text: item == "stt" ? "Speech-to-text" : item == "tts" ? "Text-to-speech" : item == "appearance" ? "Appearance" : item == "providers" ? "Providers" : item == "network" ? "Network & tunnels" : "About";
-                                        color: root.settings-section == item ? Theme.text-primary : Theme.text-secondary;
-                                        font-size: 13px; font-weight: root.settings-section == item ? 600 : 400;
-                                        vertical-alignment: center;
-                                    }
-                                    Rectangle { width: 0px; horizontal-stretch: 1; }
-                                    if root.settings-section == item: Icon { name: "chevron_right"; size: 16px; tint: Theme.accent; vertical-stretch: 0; }
                                 }
-                                TouchArea { mouse-cursor: pointer; clicked => { root.settings-section-set(item); } }
+                            }
+                            if root.settings-mode == "user": VerticalLayout {
+                                spacing: 4px;
+                                for item in [{id: "general", label: "General", icon: "tune"}, {id: "appearance", label: "Appearance", icon: "palette"}, {id: "notifications", label: "Notifications", icon: "notifications"}, {id: "voice", label: "Voice", icon: "mic"}, {id: "keyboard", label: "Keyboard", icon: "terminal"}]: Rectangle {
+                                    height: 36px; border-radius: 9px;
+                                    background: root.settings-section == item.id ? Theme.bg-active : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 10px; spacing: 9px;
+                                        Icon { name: item.icon; size: 17px; tint: root.settings-section == item.id ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                                        Text { text: item.label; color: root.settings-section == item.id ? Theme.text-primary : Theme.text-secondary; font-size: 13px; font-weight: root.settings-section == item.id ? 600 : 400; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.settings-section-set(item.id); } }
+                                }
+                                Text { text: "This computer"; color: Theme.text-faint; font-size: 11px; font-weight: 700; }
+                                for item in [{id: "appbehavior", label: "App behavior", icon: "power"}, {id: "island", label: "Dynamic Island", icon: "dock_to_right"}, {id: "dock", label: "Agent dock", icon: "view_sidebar"}, {id: "updates", label: "Updates", icon: "update"}]: Rectangle {
+                                    height: 36px; border-radius: 9px;
+                                    background: root.settings-section == item.id ? Theme.bg-active : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 10px; spacing: 9px;
+                                        Icon { name: item.icon; size: 17px; tint: root.settings-section == item.id ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                                        Text { text: item.label; color: root.settings-section == item.id ? Theme.text-primary : Theme.text-secondary; font-size: 13px; font-weight: root.settings-section == item.id ? 600 : 400; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.settings-section-set(item.id); } }
+                                }
+                            }
+                            if root.settings-mode == "local": VerticalLayout {
+                                spacing: 4px;
+                                for item in [{id: "local-general", label: "General", icon: "settings"}, {id: "providers", label: "Providers", icon: "dns"}, {id: "personality", label: "Personality", icon: "psychology"}]: Rectangle {
+                                    height: 36px; border-radius: 9px;
+                                    background: root.settings-section == item.id ? Theme.bg-active : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 10px; spacing: 9px;
+                                        Icon { name: item.icon; size: 17px; tint: root.settings-section == item.id ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                                        Text { text: item.label; color: root.settings-section == item.id ? Theme.text-primary : Theme.text-secondary; font-size: 13px; font-weight: root.settings-section == item.id ? 600 : 400; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.settings-section-set(item.id); } }
+                                }
+                                Text { text: "Agents"; color: Theme.text-faint; font-size: 11px; font-weight: 700; }
+                                for item in [{id: "agentdefaults", label: "Agent defaults", icon: "person"}]: Rectangle {
+                                    height: 36px; border-radius: 9px;
+                                    background: root.settings-section == item.id ? Theme.bg-active : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 10px; spacing: 9px;
+                                        Icon { name: item.icon; size: 17px; tint: root.settings-section == item.id ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                                        Text { text: item.label; color: root.settings-section == item.id ? Theme.text-primary : Theme.text-secondary; font-size: 13px; font-weight: root.settings-section == item.id ? 600 : 400; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.settings-section-set(item.id); } }
+                                }
+                                Text { text: "Server"; color: Theme.text-faint; font-size: 11px; font-weight: 700; }
+                                for item in [{id: "storage", label: "Storage", icon: "folder"}, {id: "network", label: "Network & tunnels", icon: "lan"}, {id: "about", label: "About", icon: "info"}]: Rectangle {
+                                    height: 36px; border-radius: 9px;
+                                    background: root.settings-section == item.id ? Theme.bg-active : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 10px; spacing: 9px;
+                                        Icon { name: item.icon; size: 17px; tint: root.settings-section == item.id ? Theme.text-primary : Theme.text-muted; vertical-stretch: 0; }
+                                        Text { text: item.label; color: root.settings-section == item.id ? Theme.text-primary : Theme.text-secondary; font-size: 13px; font-weight: root.settings-section == item.id ? 600 : 400; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.settings-section-set(item.id); } }
+                                }
                             }
                             Rectangle { vertical-stretch: 1; }
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text { text: "THIS DAEMON"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
-                                Text { text: root.tunnel-url; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
+                            if root.settings-mode == "user": Rectangle {
+                                height: 42px; border-radius: 10px;
+                                background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                HorizontalLayout {
+                                    padding-left: 10px; spacing: 9px;
+                                    Rectangle { width: 24px; height: 24px; border-radius: 6px; background: Theme.orange; vertical-stretch: 0;
+                                        Icon { name: "computer"; size: 15px; tint: #101014; } }
+                                    Text { text: "Local server settings"; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Icon { name: "chevron_right"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; }
+                                }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.settings-mode = "local"; root.settings-section-set("local-general"); } }
+                            }
+                            if root.settings-mode == "local": Rectangle {
+                                height: 42px; border-radius: 10px;
+                                background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                HorizontalLayout {
+                                    padding-left: 10px; spacing: 9px;
+                                    Icon { name: "person"; size: 18px; tint: Theme.text-secondary; vertical-stretch: 0; }
+                                    Text { text: "Your settings"; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Icon { name: "chevron_right"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; }
+                                }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.settings-mode = "user"; root.settings-section-set("general"); } }
                             }
                         }
                     }
@@ -874,6 +1236,58 @@ export component MainWindow inherits Window {
                         ScrollView {
                             VerticalLayout {
                                 padding: 22px; spacing: 14px; alignment: start;
+                                // ===== General =====
+                                if root.settings-section == "general": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "General"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Text { text: "Conversations"; color: Theme.text-secondary; font-size: 13px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Send shortcut"; desc: "Choose the keys that send a message on this device.";
+                                                Segmented { width: 300px; options: ["Enter to send", "Ctrl+Enter to send"]; active: root.send-shortcut == "ctrl-enter" ? 1 : 0; picked(i) => { root.settings-set("send_shortcut", i == 1 ? "ctrl-enter" : "enter"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Sort chats"; desc: "Choose how the sidebar sorts agents on this device.";
+                                                Segmented { width: 340px; options: ["Unread in a group", "Recent activity", "Manual"]; active: root.sort-chats == "recent" ? 1 : root.sort-chats == "manual" ? 2 : 0; picked(i) => { root.settings-set("sort_chats", i == 1 ? "recent" : i == 2 ? "manual" : "unread"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Show agent steps"; desc: "Show the working/queued/failed state of each turn by default on this device.";
+                                                ToggleSwitch { on: root.show-steps; toggled(v) => { root.settings-set("show_steps", v ? "true" : "false"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Compact message actions"; desc: "Show the actions beside a message on hover. When this is off, every action shows under each message.";
+                                                ToggleSwitch { on: root.compact-actions; toggled(v) => { root.settings-set("compact_actions", v ? "true" : "false"); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Notifications =====
+                                if root.settings-section == "notifications": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Notifications"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Text { text: "When an agent needs me"; color: Theme.text-secondary; font-size: 13px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Failures"; desc: "A task stops because of an error. The Dynamic Island shows it as needs-attention.";
+                                                ToggleSwitch { on: root.notify-failures; toggled(v) => { root.settings-set("notify_failures", v ? "true" : "false"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Task replies"; desc: "An agent finishes a task and replies. The bot flashes its responded expression.";
+                                                ToggleSwitch { on: root.notify-task-replies; toggled(v) => { root.settings-set("notify_task_replies", v ? "true" : "false"); } }
+                                            }
+                                        }
+                                    }
+                                }
                                 // ===== Appearance =====
                                 if root.settings-section == "appearance": VerticalLayout {
                                     spacing: 14px;
@@ -1154,7 +1568,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 // ===== Speech-to-text =====
-                                if root.settings-section == "stt": VerticalLayout {
+                                if root.settings-section == "voice": VerticalLayout {
                                     spacing: 14px;
                                     HorizontalLayout {
                                         spacing: 12px;
@@ -1236,7 +1650,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 // ===== Text-to-speech =====
-                                if root.settings-section == "tts": VerticalLayout {
+                                if root.settings-section == "voice": VerticalLayout {
                                     spacing: 14px;
                                     HorizontalLayout {
                                         spacing: 12px;
@@ -1314,6 +1728,240 @@ export component MainWindow inherits Window {
                                                 TouchArea { mouse-cursor: pointer; clicked => { root.tts-select-voice(v.id); } }
                                             }
                                             if root.tts-voices.length == 0: Text { text: "Download an engine above to list its voices."; color: Theme.text-faint; font-size: 12px; }
+                                        }
+                                    }
+                                }
+                                // ===== Spoken replies (part of Voice) =====
+                                if root.settings-section == "voice": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Spoken replies"; color: Theme.text-secondary; font-size: 13px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Read replies aloud"; desc: "When you dictate a message or toggle voice replies in the composer, new answers are read aloud with the selected TTS voice.";
+                                                ToggleSwitch { on: root.voice-replies; toggled(v) => { root.voice-replies-toggled(); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Speed"; desc: "Playback speed for spoken replies and voice tests.";
+                                                Segmented { width: 300px; options: ["0.75×", "1×", "1.25×", "1.5×", "2×"]; active: root.tts-speed < 0.9 ? 0 : root.tts-speed < 1.1 ? 1 : root.tts-speed < 1.4 ? 2 : root.tts-speed < 1.75 ? 3 : 4; picked(i) => { root.settings-set("tts_speed", ["0.75", "1", "1.25", "1.5", "2"][i]); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Keyboard =====
+                                if root.settings-section == "keyboard": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Keyboard"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Send message"; desc: "Shortcut configured in General → Send shortcut.";
+                                                Rectangle { height: 26px; border-radius: 8px; background: Theme.bg-hover; HorizontalLayout { padding-left: 10px; padding-right: 10px; Text { text: root.send-shortcut == "ctrl-enter" ? "Ctrl + Enter" : "Enter"; color: Theme.text-primary; font-size: 12px; font-weight: 700; vertical-alignment: center; } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Close menus & dialogs"; desc: "Dismisses popovers and stops dictation without sending.";
+                                                Rectangle { height: 26px; border-radius: 8px; background: Theme.bg-hover; HorizontalLayout { padding-left: 10px; padding-right: 10px; Text { text: "Esc"; color: Theme.text-primary; font-size: 12px; font-weight: 700; vertical-alignment: center; } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Dictation"; desc: "Toggle always-on local dictation from the composer mic button.";
+                                                Rectangle { height: 26px; border-radius: 8px; background: Theme.bg-hover; HorizontalLayout { padding-left: 10px; padding-right: 10px; Icon { name: "mic"; size: 14px; tint: Theme.text-primary; vertical-stretch: 0; } } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== App behavior =====
+                                if root.settings-section == "appbehavior": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "App behavior"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Keep running in background"; desc: "Closing the window hides it to the tray; the daemon keeps working either way. Takes effect on restart.";
+                                                ToggleSwitch { on: root.keep-bg-setting; toggled(v) => { root.settings-set("keep_running_in_background", v ? "true" : "false"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Launch at startup"; desc: "Open the GUI when you sign in (writes an autostart entry).";
+                                                ToggleSwitch { on: root.startup-on; toggled(v) => { root.startup-toggle(v); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Show tray icon"; desc: "Show the system-tray icon while the GUI runs. Takes effect on restart.";
+                                                ToggleSwitch { on: root.show-tray-setting; toggled(v) => { root.settings-set("show_tray", v ? "true" : "false"); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Dynamic Island =====
+                                if root.settings-section == "island": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Dynamic Island"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Text { text: "Behavior"; color: Theme.text-secondary; font-size: 13px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Show idle island"; desc: "Show the OpenBot Alt logo and greeting in the island when no status is active.";
+                                                ToggleSwitch { on: root.notch-idle; toggled(v) => { root.settings-set("notch_idle", v ? "true" : "false"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Greeting"; desc: "Wave/flip greeting animation in the island's trailing ear.";
+                                                ToggleSwitch { on: root.notch-greeting; toggled(v) => { root.settings-set("notch_greeting", v ? "true" : "false"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Above other apps"; desc: "Keep the island on screen when OpenBot Alt is in the background.";
+                                                ToggleSwitch { on: root.notch-on-top; toggled(v) => { root.settings-set("notch_on_top", v ? "true" : "false"); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Agent dock =====
+                                if root.settings-section == "dock": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Agent dock"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Text { text: "Behavior"; color: Theme.text-secondary; font-size: 13px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Show the agent dock"; desc: "Show your agents at the screen edge, ready for a quick chat.";
+                                                ToggleSwitch { on: root.dock-visible; toggled(v) => { root.settings-set("dock_visible", v ? "true" : "false"); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Hide when not in use"; desc: "The dock tucks into the edge. Hover the edge to show it.";
+                                                ToggleSwitch { on: root.dock-tuck; toggled(v) => { root.settings-set("dock_tuck", v ? "true" : "false"); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Updates =====
+                                if root.settings-section == "updates": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Updates"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Check for harness updates"; desc: "Ask every installed provider CLI for its latest version. Managed downloads never touch your system CLI.";
+                                                ActionButton { label: "Check now"; icon-name: "refresh"; vertical-stretch: 0; clicked => { root.check-all-updates(); } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Hourly automatic checks"; desc: "Check harness versions at startup and every hour in the background.";
+                                                ToggleSwitch { on: root.hour-checks; toggled(v) => { root.settings-set("hour_checks", v ? "true" : "false"); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Local: General =====
+                                if root.settings-section == "local-general": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "General"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Text { text: "Identity"; color: Theme.text-secondary; font-size: 13px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Server name (user ID)"; desc: "Shown in your Cloudflare URL: https://<user-id>.<domain>. Empty = apex host.";
+                                                Rectangle {
+                                                    width: 240px; height: 36px; border-radius: 9px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                                                    HorizontalLayout { padding-left: 10px;
+                                                        TextInput { horizontal-stretch: 1; min-width: 0px; text: root.network-user-text; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true; edited => { root.network-user-dirty = true; } } }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Tunnel domain"; desc: "Your Cloudflare tunnel domain (see Network & tunnels).";
+                                                Rectangle {
+                                                    width: 240px; height: 36px; border-radius: 9px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                                                    HorizontalLayout { padding-left: 10px;
+                                                        TextInput { horizontal-stretch: 1; min-width: 0px; text: root.network-domain-text; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true; edited => { root.network-domain-dirty = true; } } }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                alignment: end;
+                                                ActionButton { label: "Save identity"; icon-name: "save"; primary: true; vertical-stretch: 0; clicked => { root.network-user-dirty = false; root.network-domain-dirty = false; root.network-save(root.network-user-text, root.network-domain-text == "" ? root.tunnel-domain : root.network-domain-text); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Local: Personality =====
+                                if root.settings-section == "personality": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Personality"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Bot style"; desc: "Classic is our procedural Bloub bot. Felt replicates OpenBot's exact plush felt look.";
+                                                Segmented { width: 330px; options: ["Classic Bloub", "Felt (exact OpenBot)"]; active: root.bot-style == "felt" ? 1 : 0; picked(i) => { root.bot-style-set(i == 1 ? "felt" : "classic"); } }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Local: Agent defaults =====
+                                if root.settings-section == "agentdefaults": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Agent defaults"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Default harness"; desc: "Pre-selected when you create a new agent.";
+                                                ComboBox { width: 240px; model: root.harness-ids; current-index: root.default-harness-index; selected(v) => { if (v != "" && v != root.harness-ids[root.default-harness-index]) { root.settings-set("default_harness", v); } } }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Default model"; desc: "Blank = the harness's own default model. Pre-filled in the new-agent dialog.";
+                                                Rectangle {
+                                                    width: 240px; height: 36px; border-radius: 9px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                                                    HorizontalLayout { padding-left: 10px;
+                                                        defmodel-field := TextInput {
+                                                            horizontal-stretch: 1; min-width: 0px; text: root.default-model-text;
+                                                            color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true;
+                                                            edited => { root.default-model-dirty = true; }
+                                                            accepted => { root.default-model-dirty = false; root.settings-set("default_model", defmodel-field.text); }
+                                                        } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // ===== Local: Storage =====
+                                if root.settings-section == "storage": VerticalLayout {
+                                    spacing: 14px;
+                                    Text { text: "Storage"; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        VerticalLayout {
+                                            padding: 16px; spacing: 14px;
+                                            SetRow {
+                                                label: "Data directory"; desc: "Daemon state, tokens, models and workspace files live here.";
+                                                Text { text: root.data-dir; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
+                                            }
+                                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                                            SetRow {
+                                                label: "Selected agent workspace"; desc: "Files the selected agent reads and writes (see Files page).";
+                                                Text { text: root.workspace-path == "" ? "—" : root.workspace-path; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; overflow: elide; width: 340px; horizontal-alignment: right; }
+                                            }
                                         }
                                     }
                                 }
@@ -1579,59 +2227,497 @@ export component MainWindow inherits Window {
             }
         }
 
+    // ---------- workflows page (template cards -> create agent) ----------
+    if root.page == "workflows": Rectangle {
+        horizontal-stretch: 1;
+        background: Theme.bg-app;
+        ScrollView {
+            VerticalLayout {
+                padding: 28px; spacing: 16px; alignment: start;
+                HorizontalLayout { alignment: center; Text { text: "Start from a template"; color: Theme.text-primary; font-size: 20px; font-weight: 700; } }
+                HorizontalLayout {
+                    spacing: 14px;
+                    for t in [{name: "Morning brief", desc: "Every morning at 08:00, get 5 lines of news on your topics.", instr: "Every morning at 08:00, send me 5 lines of news on my topics: summarize only what changed since yesterday.", color: #e8483f, shape: "cercle"},
+                              {name: "Answer new issues", desc: "When someone opens a GitHub issue, reply to it and add a label.", instr: "When a new GitHub issue opens, reply with a first helpful response and add appropriate labels. Ask me before closing anything.", color: #f08a24, shape: "galet"},
+                              {name: "Weekly report", desc: "Every Friday at 16:00, sum up the week. You approve it before it is sent.", instr: "Every Friday at 16:00, draft a summary of the week's work. Show it to me for approval before sending.", color: #2fbfa0, shape: "squircle"}]: Rectangle {
+                        horizontal-stretch: 1; height: 196px; border-radius: 16px;
+                        background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        VerticalLayout {
+                            spacing: 0px;
+                            Rectangle {
+                                height: 108px; border-radius: 16px;
+                                background: Theme.bg-input;
+                                HorizontalLayout {
+                                    y: 37px; alignment: center; spacing: 18px;
+                                    Rectangle { width: 52px; height: 34px; border-radius: 8px; background: #b97d0a; vertical-stretch: 0; }
+                                    Rectangle { width: 52px; height: 34px; border-radius: 8px; background: t.color; vertical-stretch: 0; }
+                                    Rectangle { width: 52px; height: 34px; border-radius: 8px; background: #2b4c7e; vertical-stretch: 0; }
+                                }
+                            }
+                            VerticalLayout {
+                                padding: 12px; spacing: 3px;
+                                Text { text: t.name; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
+                                Text { text: t.desc; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.create-agent(t.name, root.harness-ids.length > 0 ? root.harness-ids[0] : "opencode", "", t.instr, t.color, t.shape); root.page = "chat"; } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    for t in [{name: "Price watch", desc: "Every morning at 09:00, check a product price. Get a notification when it is below your limit.", instr: "Every morning at 09:00, check the product price I care about and notify me only if it drops below my limit.", color: #8b5cf6, shape: "pentagone"},
+                              {name: "Post with a picture", desc: "Write one idea. Get a short post and a square picture for it.", instr: "Draft one short post idea and generate a square picture to go with it. Show me both before publishing.", color: #5d67ee, shape: "nuage"},
+                              {name: "Blank canvas", desc: "Start from scratch with a blank agent.", instr: "", color: #a3a3a3, shape: "cercle"}]: Rectangle {
+                        horizontal-stretch: 1; height: 196px; border-radius: 16px;
+                        background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        VerticalLayout {
+                            spacing: 0px;
+                            Rectangle {
+                                height: 108px; border-radius: 16px;
+                                background: Theme.bg-input;
+                                HorizontalLayout {
+                                    y: 37px; alignment: center; spacing: 18px;
+                                    Rectangle { width: 52px; height: 34px; border-radius: 8px; background: #b97d0a; vertical-stretch: 0; }
+                                    Rectangle { width: 52px; height: 34px; border-radius: 8px; background: t.color; vertical-stretch: 0; }
+                                    Rectangle { width: 52px; height: 34px; border-radius: 8px; background: #2b4c7e; vertical-stretch: 0; }
+                                }
+                            }
+                            VerticalLayout {
+                                padding: 12px; spacing: 3px;
+                                Text { text: t.name; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
+                                Text { text: t.desc; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.create-agent(t.name, root.harness-ids.length > 0 ? root.harness-ids[0] : "opencode", "", t.instr, t.color, t.shape); root.page = "chat"; } }
+                    }
+                }
+            }
+        }
+    }
+    // ---------- threads page (hand-off inbox) ----------
+    if root.page == "threads": Rectangle {
+        horizontal-stretch: 1;
+        background: Theme.bg-app;
+        ScrollView {
+            VerticalLayout {
+                padding: 36px; spacing: 14px; alignment: start;
+                HorizontalLayout { alignment: center; Text { text: "Hand off the work."; color: Theme.text-muted; font-size: 24px; font-weight: 600; } }
+                HorizontalLayout {
+                    alignment: center; spacing: 8px;
+                    Text { text: "Come back to an"; color: Theme.text-primary; font-size: 24px; font-weight: 700; }
+                    Text { text: "answer."; color: Theme.link; font-size: 24px; font-weight: 700; }
+                }
+                HorizontalLayout { alignment: center; Text { text: "Your agents work in threads side by side. Each answer waits here for you."; color: Theme.text-muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; width: 520px; } }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 600px; height: 52px; border-radius: 26px;
+                        background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        HorizontalLayout {
+                            padding-left: 14px; padding-right: 8px; spacing: 10px;
+                            VerticalLayout { alignment: center;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.bot-color; vertical-stretch: 0; }
+                                    Text { text: root.selected-agent-name == "" ? "No agent" : root.selected-agent-name; color: Theme.text-secondary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                    Icon { name: "keyboard_arrow_down"; size: 16px; tint: Theme.text-faint; vertical-stretch: 0; }
+                                }
+                            }
+                            threads-input := TextInput {
+                                horizontal-stretch: 1; min-width: 0px;
+                                text: root.threads-text;
+                                color: Theme.text-primary; font-size: 14px; vertical-alignment: center; single-line: true;
+                                accepted => { if (root.threads-text != "") { root.send-message(root.threads-text); root.threads-text = ""; } }
+                            }
+                            VerticalLayout { alignment: center;
+                                IconButton {
+                                    box: 34px;
+                                    Icon { name: "mic"; size: 18px; tint: Theme.text-muted; vertical-stretch: 0; }
+                                    clicked => { root.start-dictation(); root.page = "chat"; }
+                                }
+                            }
+                            VerticalLayout { alignment: center;
+                                Rectangle {
+                                    width: 34px; height: 34px; border-radius: 17px;
+                                    background: Theme.text-primary;
+                                    Icon { name: "arrow_upward"; size: 18px; tint: Theme.bg-app; }
+                                    TouchArea { mouse-cursor: pointer; clicked => { if (root.threads-text != "") { root.send-message(root.threads-text); root.threads-text = ""; } } }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.threads-needs > 0: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Needs you · " + root.threads-needs; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
+                    for a in root.agents: Rectangle { height: 30px; if a.mood == "failed": HorizontalLayout {
+                        spacing: 10px;
+                        Icon { name: "error"; size: 16px; tint: Theme.danger; vertical-stretch: 0; }
+                        Text { text: a.preview == "" ? a.name : a.preview; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: "Failed"; color: Theme.link; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { width: 18px; height: 18px; border-radius: 9px; background: a.color; vertical-stretch: 0; }
+                        }
+                        if a.mood == "failed": TouchArea { mouse-cursor: pointer; clicked => { root.agent-selected(a.id); root.page = "chat"; } }
+                    }
+                }
+                if root.threads-working > 0: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Working · " + root.threads-working; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
+                    for a in root.agents: Rectangle { height: 30px; if a.mood == "working": HorizontalLayout {
+                        spacing: 10px;
+                        Icon { name: "sync"; size: 16px; tint: Theme.text-muted; vertical-stretch: 0; }
+                        Text { text: a.preview == "" ? a.name : a.preview; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: "Working"; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { width: 18px; height: 18px; border-radius: 9px; background: a.color; vertical-stretch: 0; }
+                        }
+                        if a.mood == "working": TouchArea { mouse-cursor: pointer; clicked => { root.agent-selected(a.id); root.page = "chat"; } }
+                    }
+                }
+                if root.threads-waiting > 0: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Waiting · " + root.threads-waiting; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
+                    for a in root.agents: Rectangle { height: 30px; if a.mood == "waiting": HorizontalLayout {
+                        spacing: 10px;
+                        Icon { name: "pending"; size: 16px; tint: Theme.text-muted; vertical-stretch: 0; }
+                        Text { text: a.preview == "" ? a.name : a.preview; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: "Waiting"; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { width: 18px; height: 18px; border-radius: 9px; background: a.color; vertical-stretch: 0; }
+                        }
+                        if a.mood == "waiting": TouchArea { mouse-cursor: pointer; clicked => { root.agent-selected(a.id); root.page = "chat"; } }
+                    }
+                }
+                if root.threads-needs == 0 && root.threads-working == 0 && root.threads-waiting == 0: HorizontalLayout {
+                    alignment: center;
+                    Text { text: "Nothing needs you right now. Hand off a task above."; color: Theme.text-faint; font-size: 13px; }
+                }
+            }
+        }
+    }
+    // ---------- usage page ----------
+    if root.page == "usage": Rectangle {
+        horizontal-stretch: 1;
+        background: Theme.bg-app;
+        ScrollView {
+            VerticalLayout {
+                padding: 28px; spacing: 16px; alignment: start;
+                Text { text: "Usage"; color: Theme.text-primary; font-size: 24px; font-weight: 700; }
+                Text { text: "Message activity on this daemon. Token/cost metering is harness-reported and not yet available here."; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; width: 640px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    for stat in [{label: "Total messages", value: root.usage-total}, {label: "User messages", value: root.usage-user}, {label: "Assistant messages", value: root.usage-assistant}, {label: "Agents", value: root.usage-agents}]: Rectangle {
+                        horizontal-stretch: 1; height: 84px; border-radius: Theme.r-lg;
+                        background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        VerticalLayout {
+                            padding: 14px; spacing: 4px;
+                            Text { text: stat.label; color: Theme.text-muted; font-size: 11px; }
+                            Text { text: stat.value; color: Theme.text-primary; font-size: 22px; font-weight: 700; }
+                        }
+                    }
+                }
+                Text { text: "Breakdown"; color: Theme.text-primary; font-size: 16px; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Agent"; color: Theme.text-faint; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                    Text { text: "User"; color: Theme.text-faint; font-size: 11px; font-weight: 600; width: 64px; horizontal-alignment: right; }
+                    Text { text: "Assistant"; color: Theme.text-faint; font-size: 11px; font-weight: 600; width: 84px; horizontal-alignment: right; }
+                    Text { text: "Total"; color: Theme.text-faint; font-size: 11px; font-weight: 600; width: 64px; horizontal-alignment: right; }
+                }
+                for u in root.usage-rows: Rectangle {
+                    height: 40px; border-radius: 10px;
+                    background: transparent;
+                    HorizontalLayout {
+                        padding-left: 6px; padding-right: 6px; spacing: 10px;
+                        Icon { name: "smart_toy"; size: 18px; tint: Theme.accent; vertical-stretch: 0; }
+                        Text { text: u.name; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: u.user-msgs; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; width: 64px; horizontal-alignment: right; }
+                        Text { text: u.assistant-msgs; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; width: 84px; horizontal-alignment: right; }
+                        Text { text: u.total-msgs; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; width: 64px; horizontal-alignment: right; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.agent-selected(u.id); root.page = "chat"; } }
+                }
+                if root.usage-rows.length == 0: Text { text: "No messages yet — activity appears here after your agents run."; color: Theme.text-faint; font-size: 13px; }
+            }
+        }
+    }
+    // ---------- files page ----------
+    if root.page == "files": HorizontalLayout {
+        horizontal-stretch: 1;
+        Rectangle {
+            width: 240px;
+            background: Theme.bg-sidebar;
+            Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: Theme.border-subtle; }
+            VerticalLayout {
+                padding: 14px; spacing: 8px; alignment: start;
+                Rectangle {
+                    height: 36px; border-radius: 10px; background: Theme.bg-input;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 8px; spacing: 6px;
+                        VerticalLayout { alignment: center; Icon { name: "search"; size: 16px; tint: Theme.text-faint; } }
+                        TextInput {
+                            horizontal-stretch: 1; min-width: 0px;
+                            text: root.files-query;
+                            color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true;
+                        }
+                    }
+                }
+                for item in [{id: "all", label: "All files", icon: "folder"}, {id: "recent", label: "Recent", icon: "history"}, {id: "unfiled", label: "Not in a folder", icon: "description"}]: Rectangle {
+                    height: 34px; border-radius: 9px;
+                    background: root.files-tab == item.id ? Theme.bg-active : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px; spacing: 9px;
+                        Icon { name: item.icon; size: 17px; tint: Theme.text-secondary; vertical-stretch: 0; }
+                        Text { text: item.label; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.files-tab = item.id; } }
+                }
+                Text { text: "Agents"; color: Theme.text-faint; font-size: 11px; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.bot-color; vertical-stretch: 0; }
+                    Text { text: root.selected-agent-name == "" ? "No agent" : root.selected-agent-name; color: Theme.text-secondary; font-size: 13px; vertical-alignment: center; }
+                }
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.bg-app;
+            ScrollView {
+                VerticalLayout {
+                    padding: 28px; spacing: 6px; alignment: start;
+                    if root.files.length == 0: VerticalLayout {
+                        spacing: 6px; alignment: center;
+                        HorizontalLayout { alignment: center; Text { text: "No files yet"; color: Theme.text-primary; font-size: 17px; font-weight: 700; horizontal-alignment: center; } }
+                        HorizontalLayout { alignment: center; Text { text: "Files you attach and files agents make show here."; color: Theme.text-muted; font-size: 13px; horizontal-alignment: center; } }
+                    }
+                    for f in root.files: Rectangle {
+                        height: 42px; border-radius: 10px;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 10px;
+                            Icon { name: "description"; size: 18px; tint: Theme.text-muted; vertical-stretch: 0; }
+                            Text { text: f.name; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            Text { text: f.size; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; width: 80px; horizontal-alignment: right; }
+                            Text { text: f.modified; color: Theme.text-faint; font-size: 12px; vertical-alignment: center; width: 120px; horizontal-alignment: right; }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-file(f.name); } }
+                    }
+                }
+            }
+        }
     }
 
-    // ---------- new-agent dialog (modal overlay over the whole window) ----------
+    }
+
+    // ---------- rail popovers (more / help) ----------
+    if root.rail-more-open: Rectangle {
+        x: 60px; y: root.height - 250px; width: 232px; height: 196px;
+        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-strong; border-width: 1px;
+        VerticalLayout {
+            padding: 8px; spacing: 2px;
+            for item in [{label: "New agent", icon: "add"}, {label: "Pair device", icon: "qr_code_scanner"}, {label: "Toggle dictation", icon: "mic"}, {label: "Settings", icon: "settings"}]: Rectangle {
+                height: 38px; border-radius: 9px;
+                HorizontalLayout {
+                    padding-left: 10px; spacing: 10px;
+                    Icon { name: item.icon; size: 18px; tint: Theme.text-secondary; vertical-stretch: 0; }
+                    Text { text: item.label; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.rail-more-open = false;
+                        if (item.label == "New agent") { root.new-agent-open = true; }
+                        if (item.label == "Pair device") { root.pair-open = true; root.pair-code-requested(true); root.page = "chat"; }
+                        if (item.label == "Toggle dictation") { root.start-dictation(); root.page = "chat"; }
+                        if (item.label == "Settings") { root.open-settings(); }
+                    }
+                }
+            }
+        }
+    }
+    if root.help-open: Rectangle {
+        x: 60px; y: root.height - 300px; width: 252px; height: 246px;
+        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-strong; border-width: 1px;
+        VerticalLayout {
+            padding: 10px; spacing: 2px;
+            Text { text: "What's new"; color: Theme.text-faint; font-size: 11px; font-weight: 700; }
+            Rectangle {
+                height: 34px; border-radius: 9px;
+                HorizontalLayout { padding-left: 8px; spacing: 8px; Text { text: "About this build"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; } Text { text: root.app-version; color: Theme.text-faint; font-size: 11px; vertical-alignment: center; } }
+                TouchArea { mouse-cursor: pointer; clicked => { root.help-open = false; root.open-settings(); root.settings-section-set("about"); } }
+            }
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+            Text { text: "Guides"; color: Theme.text-faint; font-size: 11px; font-weight: 700; }
+            Rectangle {
+                height: 34px; border-radius: 9px;
+                HorizontalLayout { padding-left: 8px; spacing: 8px; Icon { name: "menu"; size: 16px; tint: Theme.text-secondary; vertical-stretch: 0; } Text { text: "Networking docs"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; } }
+                TouchArea { mouse-cursor: pointer; clicked => { root.help-open = false; root.open-url("https://github.com/sitcomclips11-dev/openbot-alt/blob/main/docs/networking.md"); } }
+            }
+            Rectangle {
+                height: 34px; border-radius: 9px;
+                HorizontalLayout { padding-left: 8px; spacing: 8px; Icon { name: "error"; size: 16px; tint: Theme.text-secondary; vertical-stretch: 0; } Text { text: "Report a problem"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; } }
+                TouchArea { mouse-cursor: pointer; clicked => { root.help-open = false; root.open-url("https://github.com/sitcomclips11-dev/openbot-alt/issues/new"); } }
+            }
+            Rectangle {
+                height: 34px; border-radius: 9px;
+                HorizontalLayout { padding-left: 8px; spacing: 8px; Icon { name: "send"; size: 16px; tint: Theme.text-secondary; vertical-stretch: 0; } Text { text: "Send feedback"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; } }
+                TouchArea { mouse-cursor: pointer; clicked => { root.help-open = false; root.open-url("https://github.com/sitcomclips11-dev/openbot-alt/issues/new?title=Feedback"); } }
+            }
+        }
+    }
+
+    // ---------- new-agent dialog (mirrors upstream creation page) ----------
     if root.new-agent-open: Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.height;
         background: #000000b3;
         TouchArea { clicked => { root.new-agent-open = false; } }
         Rectangle {
-            x: (parent.width - 460px) / 2; y: (parent.height - 446px) / 2;
-            width: 460px; height: 446px;
+            x: (parent.width - 620px) / 2; y: (parent.height - 648px) / 2;
+            width: 620px; height: 648px;
             border-radius: Theme.r-xl;
             background: Theme.bg-surface; border-color: Theme.border-strong; border-width: 1px;
             VerticalLayout {
-                padding: 22px; spacing: 10px;
+                padding: 20px; spacing: 8px;
                 HorizontalLayout {
-                    spacing: 12px;
-                    Rectangle {
-                        width: 40px; height: 40px; border-radius: 11px; background: Theme.bg-input; vertical-stretch: 0;
-                        Icon { name: "smart_toy"; size: 21px; tint: Theme.accent; }
-                    }
-                    VerticalLayout {
-                        spacing: 1px; horizontal-stretch: 1;
-                        Text { text: "New agent"; font-size: 17px; font-weight: 700; color: Theme.text-primary; }
-                        Text { text: "A persistent teammate with its own harness, model and instructions."; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                    spacing: 8px;
+                    Text { text: "New agent"; font-size: 17px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
+                    Rectangle { width: 0px; horizontal-stretch: 1; }
+                    IconButton {
+                        box: 30px; vertical-stretch: 0;
+                        Icon { name: "close"; size: 17px; tint: Theme.text-muted; vertical-stretch: 0; }
+                        clicked => { root.new-agent-open = false; }
                     }
                 }
-                Text { text: "NAME"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                // live bot preview tinted by the chosen swatch
+                HorizontalLayout {
+                    alignment: center;
+                    BloubBot {
+                        box: 104px; width: 104px; height: 104px; vertical-stretch: 0;
+                        body-path: root.bot-body-path; halo-path: root.bot-halo-path; shade-path: root.bot-shade-path;
+                        fibers-light-path: root.bot-fibers-light-path; fibers-dark-path: root.bot-fibers-dark-path;
+                        eye-halo-path: root.bot-eye-halo-path;
+                        hi-path: root.bot-hi-path; spec-path: root.bot-spec-path;
+                        eye1-path: root.bot-eye1-path; eye2-path: root.bot-eye2-path;
+                        dot-path: root.bot-dot-path; notif-path: root.bot-notif-path;
+                        body-color: root.na-color; light-color: root.bot-light; dark-color: root.bot-dark;
+                        eye-color: root.bot-eye-color; eye-alpha: root.bot-eye-alpha; show-rings: false; halo-alpha: root.bot-halo-alpha; fibers-alpha: root.bot-fibers-alpha;
+                    }
+                }
+                // colour swatches
+                HorizontalLayout {
+                    alignment: center; spacing: 6px;
+                    for c in [#e8483f, #f08a24, #f0b429, #8ece34, #3ecf8e, #2fbfa0, #38bdf8, #3b93f0, #34479c, #5d67ee, #8b5cf6, #e152b0, #f27ba5, #a8324e, #8b5e3c, #d6b98c, #a3a3a3]: Rectangle {
+                        width: 22px; height: 22px; border-radius: 11px; vertical-stretch: 0;
+                        background: c;
+                        border-color: root.na-color == c ? #ffffff : transparent; border-width: 2px;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.na-color = c; } }
+                    }
+                }
+                // shape chips (two rows, like upstream)
+                VerticalLayout {
+                    spacing: 5px; alignment: center;
+                    HorizontalLayout {
+                        alignment: center; spacing: 5px;
+                        for s in ["cercle", "galet", "squircle", "capsule", "triangle", "hexagone", "nuage"]: Rectangle {
+                            width: 76px; height: 28px; border-radius: 9px; vertical-stretch: 0;
+                            background: root.na-shape == s ? Theme.bg-active : Theme.bg-card;
+                            border-color: root.na-shape == s ? Theme.accent : Theme.border-subtle; border-width: 1px;
+                            Text { text: s; color: Theme.text-secondary; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.na-shape = s; } }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: center; spacing: 5px;
+                        for s in ["carre", "losange", "pentagone", "fantome", "meduse", "poulpe"]: Rectangle {
+                            width: 76px; height: 28px; border-radius: 9px; vertical-stretch: 0;
+                            background: root.na-shape == s ? Theme.bg-active : Theme.bg-card;
+                            border-color: root.na-shape == s ? Theme.accent : Theme.border-subtle; border-width: 1px;
+                            Text { text: s; color: Theme.text-secondary; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.na-shape = s; } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 3px;
+                    Text { text: "Name"; color: Theme.text-secondary; font-size: 12px; font-weight: 600; }
+                    Text { text: "*"; color: Theme.danger; font-size: 12px; font-weight: 700; }
+                }
                 Rectangle {
                     height: 40px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
                     HorizontalLayout {
                         padding-left: 12px;
-                        na-name := TextInput { horizontal-stretch: 1; color: Theme.text-primary; font-size: 14px; vertical-alignment: center; single-line: true; }
+                        na-name := TextInput {
+                            horizontal-stretch: 1; color: Theme.text-primary; font-size: 14px; vertical-alignment: center; single-line: true;
+                            accepted => { root.create-agent(na-name.text, root.harness-ids.length > 0 ? root.harness-ids[na-combo.current-index] : "opencode", na-model.text, na-instructions.text, root.na-color, root.na-shape); }
+                            key-pressed(event) => {
+                                if (event.text == Key.Escape) { root.new-agent-open = false; return accept; }
+                                return reject;
+                            }
+                        }
                     }
                 }
-                Text { text: "HARNESS"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
-                na-combo := ComboBox { model: root.harness-ids; }
-                Text { text: "MODEL — BLANK = HARNESS DEFAULT"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                Text { text: "What should this agent help with?"; color: Theme.text-secondary; font-size: 12px; font-weight: 600; }
                 Rectangle {
-                    height: 40px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        na-model := TextInput { horizontal-stretch: 1; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true; }
+                    height: 62px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                    if na-instructions.text == "": Text {
+                        x: 12px; y: 10px; width: 540px;
+                        text: "Plan trips, compare options, or help with everyday work.";
+                        color: Theme.text-faint; font-size: 13px; wrap: word-wrap;
                     }
-                }
-                Text { text: "INSTRUCTIONS (OPTIONAL)"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
-                Rectangle {
-                    height: 58px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
                     HorizontalLayout {
                         padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px;
                         na-instructions := TextInput { horizontal-stretch: 1; color: Theme.text-primary; font-size: 13px; single-line: false; wrap: word-wrap; }
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        spacing: 4px; horizontal-stretch: 1;
+                        Text { text: "HARNESS"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                        na-combo := ComboBox { model: root.harness-ids; current-index: root.na-harness-index; }
+                    }
+                    VerticalLayout {
+                        spacing: 4px; horizontal-stretch: 1;
+                        Text { text: "MODEL — BLANK = DEFAULT"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                        Rectangle {
+                            height: 40px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                na-model := TextInput { horizontal-stretch: 1; text: root.na-model-text; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true; }
+                            }
+                        }
+                    }
+                }
+                Text { text: "Suggestions"; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    for sug in [{name: "Inbox Helper", desc: "Drafts replies and keeps follow-ups from slipping.", color: #e152b0, shape: "galet", instr: "You are an inbox helper: triage messages, draft replies in my voice, and keep follow-ups from slipping. Ask before sending anything externally."},
+                               {name: "Trip Planner", desc: "Compares options and builds practical itineraries.", color: #3b93f0, shape: "triangle", instr: "You are a trip planner: compare routes, stays and costs, then build practical day-by-day itineraries with times and backups."},
+                               {name: "Personal Organizer", desc: "Turns notes, errands, and tasks into a simple plan.", color: #f0b429, shape: "hexagone", instr: "You are a personal organizer: turn notes, errands and tasks into a simple ordered plan, and keep it updated as things change."}]: Rectangle {
+                        horizontal-stretch: 1; height: 76px; border-radius: 14px;
+                        background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                        HorizontalLayout {
+                            padding: 12px; spacing: 10px;
+                            Rectangle {
+                                width: 36px; height: 36px; border-radius: 18px; vertical-stretch: 0;
+                                background: sug.color;
+                                Icon { name: "smart_toy"; size: 20px; tint: #ffffff; }
+                            }
+                            VerticalLayout {
+                                spacing: 2px; horizontal-stretch: 1;
+                                Text { text: sug.name; color: Theme.text-primary; font-size: 13px; font-weight: 700; }
+                                Text { text: sug.desc; color: Theme.text-muted; font-size: 11px; wrap: word-wrap; }
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                na-name.text = sug.name;
+                                na-instructions.text = sug.instr;
+                                root.na-color = sug.color;
+                                root.na-shape = sug.shape;
+                            }
+                        }
+                    }
+                }
                 HorizontalLayout {
                     spacing: 8px; alignment: end;
                     ActionButton {
@@ -1640,9 +2726,8 @@ export component MainWindow inherits Window {
                     }
                     ActionButton {
                         label: "Create agent"; icon-name: "add"; primary: true; vertical-stretch: 0;
-                        enabled: na-name.text != "";
                         clicked => {
-                            root.create-agent(na-name.text, root.harness-ids.length > 0 ? root.harness-ids[na-combo.current-index] : "opencode", na-model.text, na-instructions.text);
+                            root.create-agent(na-name.text, root.harness-ids.length > 0 ? root.harness-ids[na-combo.current-index] : "opencode", na-model.text, na-instructions.text, root.na-color, root.na-shape);
                         }
                     }
                 }
@@ -1661,7 +2746,8 @@ export component MainWindow inherits Window {
 export component NotchWindow inherits Window {
     title: "OpenBot Alt Notch";
     no-frame: true;
-    always-on-top: true;
+    always-on-top: root.notch-on-top;
+    in property <bool> notch-on-top: true;
     preferred-width: 268px;
     preferred-height: 32px;
     background: transparent;

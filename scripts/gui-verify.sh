@@ -5,11 +5,13 @@
 # working focus/windows/mouse are never touched. The agent reads the PNGs
 # back (vision) and iterates until clean.
 #
-# Click targets are CLIENT-PIXEL coordinates for the deterministic 1320x820
-# virtual window (geometry read live via xdotool; formulas use $WIDTH/$HEIGHT
-# so they track the actual size). Calibrated from captures:
-#   rail x=28 | logo y=28 add 74 forum 120 menu 166 | help H-120 gear H-74 computer H-29
-#   mic (393,H-65) | composer (850,H-65) | pair (W-98,36)
+# Click targets are CLIENT-PIXEL coordinates (geometry read live via xdotool;
+# formulas use $WIDTH/$HEIGHT so they track the actual size). Calibrated from
+# captures (1360x820 window):
+#   rail x=26 | logo 26 hub 70 list 114 chart 158 folder 202 more 246
+#   flare H-202 storefront H-158 help H-114 gear H-70 computer H-26
+#   mic (W-115,H-65) | composer (W*0.55,H-65) | pair (W-98,36)
+#   header layout toggle (W-545,36) | model pill (645,36)
 #   settings tabs x=475: appearance 98 stt 142 tts 186 providers 230 network 274 about 318
 #
 # Xvfb: system Xvfb if present, else locally extracted deb in
@@ -20,24 +22,25 @@
 #        VD_STOP=1  -> also stop the virtual display servers afterwards
 set -u
 cd "$(dirname "$0")/.."
-export DISPLAY=:99
+VDISPLAY="${VD_DISPLAY:-99}"
+export DISPLAY=":$VDISPLAY"
 OUT=target/e2e/verify-vd
 mkdir -p "$OUT"
 SCEN="${1:-main}"
 XVFB_BIN="$(command -v Xvfb || echo /tmp/opencode/xvfb-deb/root/usr/bin/Xvfb)"
 
 ensure_vdisplay() {
-  if ! xdotool getdisplaygeometry >/dev/null 2>&1; then
-    "$XVFB_BIN" :99 -screen 0 1728x1080x24 -ac >"$OUT/xvfb.log" 2>&1 &
-    echo $! > "$OUT/xvfb.pid"
-    for _ in $(seq 1 20); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.5; done
+  if ! timeout 3 xdotool getdisplaygeometry >/dev/null 2>&1; then
+    "$XVFB_BIN" :"$VDISPLAY" -screen 0 1728x1080x24 -ac >"$OUT/xvfb-$VDISPLAY.log" 2>&1 &
+    echo $! > "$OUT/xvfb-$VDISPLAY.pid"
+    for _ in $(seq 1 20); do timeout 3 xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.5; done
   fi
-  xdotool getdisplaygeometry >/dev/null 2>&1 || { echo "VIRTUAL DISPLAY :99 FAILED (see $OUT/xvfb.log)"; exit 1; }
-  if ! wmctrl -m >/dev/null 2>&1; then
-    (DISPLAY=:99 xfwm4 >"$OUT/xfwm4.log" 2>&1 &)
+  timeout 3 xdotool getdisplaygeometry >/dev/null 2>&1 || { echo "VIRTUAL DISPLAY :$VDISPLAY FAILED (see $OUT/xvfb-$VDISPLAY.log)"; exit 1; }
+  if ! timeout 3 wmctrl -m >/dev/null 2>&1; then
+    (DISPLAY=":$VDISPLAY" xfwm4 >"$OUT/xfwm4-$VDISPLAY.log" 2>&1 &)
     sleep 2
   fi
-  echo "virtual display: $(xdotool getdisplaygeometry) wm: $(wmctrl -m 2>/dev/null | grep '^Name:' || echo none)"
+  echo "virtual display :$VDISPLAY: $(timeout 3 xdotool getdisplaygeometry) wm: $(timeout 3 wmctrl -m 2>/dev/null | grep '^Name:' || echo none)"
 }
 
 kill_stale() { for p in $(pgrep -x openbot-gui 2>/dev/null); do kill "$p" 2>/dev/null; done; sleep 1; }
@@ -99,18 +102,24 @@ case "$SCEN" in
     sleep 18; shot 05-reply ;;
   settings-nav)
     launch
-    click_client "28" "HEIGHT-74" "rail settings gear"
-    sleep 1; shot 01-settings-appearance
-    click_client "475" "142" "STT tab"; shot 02-settings-stt
-    click_client "475" "186" "TTS tab"; shot 03-settings-tts
-    click_client "475" "274" "Network tab"; shot 04-settings-network
-    click_client "475" "318" "About tab"; shot 05-settings-about ;;
+    click_client "26" "HEIGHT-70" "rail settings gear"
+    sleep 1; shot 01-settings-general
+    click_client "500" "182" "Appearance nav"; shot 02-settings-appearance
+    click_client "500" "252" "Voice nav"; shot 03-settings-voice
+    click_client "500" "405" "Dynamic Island nav"; shot 04-settings-island
+    click_client "500" "800" "Local server settings footer"; shot 05-settings-local ;;
+  settings-local)
+    launch
+    click_client "26" "HEIGHT-70" "rail settings gear"
+    click_client "500" "800" "Local server settings footer"
+    sleep 1; shot 01-local-general
+    click_client "500" "545" "Network nav (local)"; shot 02-local-network ;;
   dictation)
     launch; shot 01-idle
-    click_client "393" "HEIGHT-65" "mic toggle"
+    click_client "WIDTH-95" "HEIGHT-65" "mic toggle"
     sleep 3; shot 02-listening
     sleep 3; shot 03-listening2
-    click_client "393" "HEIGHT-65" "mic toggle stop"
+    click_client "WIDTH-95" "HEIGHT-65" "mic toggle stop"
     sleep 2; shot 04-stopped ;;
   pair)
     launch
@@ -118,18 +127,28 @@ case "$SCEN" in
     sleep 3; shot 01-pair-strip ;;
   sidebar)
     launch; shot 01-expanded
-    click_client "28" "166" "menu toggle"
+    click_client "WIDTH-545" "36" "header layout toggle"
     sleep 1; shot 02-collapsed
-    click_client "28" "166" "menu toggle back"
+    click_client "WIDTH-545" "36" "header layout toggle back"
     sleep 1; shot 03-expanded2 ;;
+  pages)
+    launch
+    click_client "26" "70" "rail workflows"; shot 01-workflows
+    click_client "26" "114" "rail threads"; shot 02-threads
+    click_client "26" "158" "rail usage"; shot 03-usage
+    click_client "26" "202" "rail files"; shot 04-files
+    click_client "26" "246" "rail more popover"; shot 05-more-popover
+    click_client "26" "HEIGHT-114" "rail help popover"; shot 06-help-popover
+    click_client "26" "26" "rail logo back to chat"
+    click_client "645" "36" "header model selector"; shot 07-model-menu ;;
   new-agent)
     launch
-    click_client "28" "74" "rail add (new agent dialog)"
+    click_client "312" "32" "sidebar + button (new agent dialog)"
     sleep 1; shot 01-dialog
-    # name field: dialog is 460x446 centred in the 1320x820 window (calibrated from capture)
-    click_client "660" "330" "name field"
+    # name field: dialog is 620x648 centred (calibrate from 01-dialog capture)
+    click_client "680" "405" "name field"
     type_text "Verify Bot"
-    click_client "810" "617" "Create agent button"
+    key Return
     sleep 2; shot 02-created ;;
   hover)
     launch
@@ -139,16 +158,16 @@ case "$SCEN" in
     shot 01-hover-actions ;;
   theme)
     launch
-    click_client "28" "HEIGHT-74" "rail settings gear"
+    click_client "26" "HEIGHT-70" "rail settings gear"
     sleep 1
     # Light toggle in the theme card (calibrate from capture)
-    click_client "1193" "181" "Light theme toggle"
+    click_client "1215" "185" "Light theme toggle"
     sleep 1; shot 01-light-immediate
     sleep 4; shot 02-light-late
-    click_client "1069" "181" "Dark theme toggle"
+    click_client "1090" "185" "Dark theme toggle"
     sleep 3; shot 03-dark ;;
   *) echo "unknown scenario: $SCEN"; exit 2 ;;
 esac
 kill_stale
-if [ "${VD_STOP:-0}" = "1" ] && [ -f "$OUT/xvfb.pid" ]; then kill "$(cat "$OUT/xvfb.pid")" 2>/dev/null || true; fi
+if [ "${VD_STOP:-0}" = "1" ] && [ -f "$OUT/xvfb-$VDISPLAY.pid" ]; then kill "$(cat "$OUT/xvfb-$VDISPLAY.pid")" 2>/dev/null || true; fi
 echo "done -> $OUT (vision-check the PNGs)"

@@ -32,7 +32,46 @@ pub struct Config {
     pub pairing_tokens_sha256: Vec<String>,
     #[serde(default)]
     pub custom_acp_agents: Vec<CustomAcpAgent>,
+    // --- GUI behaviour settings (Settings page; persisted, honored by GUI/daemon) ---
+    #[serde(default = "default_send_shortcut")]
+    pub send_shortcut: String, // enter | ctrl-enter
+    #[serde(default = "default_sort_chats")]
+    pub sort_chats: String, // unread | recent | manual
+    #[serde(default = "default_true")]
+    pub compact_actions: bool,
+    #[serde(default = "default_true")]
+    pub show_steps: bool,
+    #[serde(default = "default_true")]
+    pub notify_failures: bool,
+    #[serde(default = "default_true")]
+    pub notify_task_replies: bool,
+    #[serde(default)]
+    pub launch_at_startup: bool,
+    #[serde(default = "default_true")]
+    pub show_tray: bool,
+    #[serde(default = "default_true")]
+    pub notch_idle: bool,
+    #[serde(default = "default_true")]
+    pub notch_greeting: bool,
+    #[serde(default = "default_true")]
+    pub notch_on_top: bool,
+    #[serde(default = "default_true")]
+    pub dock_visible: bool,
+    #[serde(default = "default_true")]
+    pub dock_tuck: bool,
+    #[serde(default = "default_tts_speed")]
+    pub tts_speed: f32,
+    #[serde(default = "default_harness")]
+    pub default_harness: String,
+    #[serde(default)]
+    pub default_model: String,
 }
+
+fn default_true() -> bool { true }
+fn default_send_shortcut() -> String { "enter".into() }
+fn default_sort_chats() -> String { "unread".into() }
+fn default_tts_speed() -> f32 { 1.0 }
+fn default_harness() -> String { "opencode".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomAcpAgent {
@@ -73,6 +112,22 @@ impl Default for Config {
             theme: default_theme(),
             pairing_tokens_sha256: Vec::new(),
             custom_acp_agents: Vec::new(),
+            send_shortcut: default_send_shortcut(),
+            sort_chats: default_sort_chats(),
+            compact_actions: true,
+            show_steps: true,
+            notify_failures: true,
+            notify_task_replies: true,
+            launch_at_startup: false,
+            show_tray: true,
+            notch_idle: true,
+            notch_greeting: true,
+            notch_on_top: true,
+            dock_visible: true,
+            dock_tuck: true,
+            tts_speed: 1.0,
+            default_harness: default_harness(),
+            default_model: String::new(),
         }
     }
 }

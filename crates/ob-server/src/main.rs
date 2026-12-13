@@ -205,6 +205,39 @@ async fn agent_messages(State(st): State<AppState>, h: HeaderMap, AxPath(id): Ax
     Ok(Json(st.store.messages(&id, 200)))
 }
 
+/// List files in the agent's workspace (Files page). Top level only, sorted
+/// by name; sizes humanized daemon-side for display.
+async fn agent_files(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Vec<Value>>, StatusCode> {
+    require_auth(&st, &h).await?;
+    let agent = st.store.agent(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let ws = std::path::Path::new(&agent.workspace);
+    let mut out: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(ws) {
+        let mut entries: Vec<(String, u64, i64)> = Vec::new();
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_file() { continue; }
+            let Ok(md) = e.metadata() else { continue };
+            let modified = md.modified().ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64).unwrap_or(0);
+            entries.push((e.file_name().to_string_lossy().into_owned(), md.len(), modified));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, size, modified) in entries.into_iter().take(200) {
+            let human = if size < 1024 { format!("{size} B") }
+                else if size < 1024 * 1024 { format!("{:.1} KB", size as f64 / 1024.0) }
+                else { format!("{:.1} MB", size as f64 / 1024.0 / 1024.0) };
+            let when = if modified > 0 {
+                chrono::DateTime::from_timestamp(modified, 0)
+                    .map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+            } else { String::new() };
+            out.push(json!({"name": name, "size": human, "modified": when}));
+        }
+    }
+    Ok(Json(out))
+}
+
 async fn delete_agent(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Value>, StatusCode> {
     require_auth(&st, &h).await?;
     let removed = st.store.remove_agent(&id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -269,11 +302,13 @@ async fn agent_pause(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPat
 async fn notch(State(st): State<AppState>, h: HeaderMap) -> Result<Json<NotchPresentation>, StatusCode> {
     require_auth(&st, &h).await?;
     // Global priority across ALL agents: failed(30) > working(20) > waiting(10).
+    // Failed alerts can be muted from Settings → Notifications.
+    let notify_failures = st.cfg.lock().await.notify_failures;
     let agents = st.store.agents();
     let mut best: Option<NotchPresentation> = None;
     for a in &agents {
         let msgs = st.store.messages(&a.id, 20);
-        let cand = if msgs.iter().any(|m| m.status == "failed") {
+        let cand = if notify_failures && msgs.iter().any(|m| m.status == "failed") {
             Some(NotchPresentation { mode: NotchMode::Failed, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "needs attention".into(), priority: 30 })
         } else if msgs.iter().any(|m| m.status == "running") {
             Some(NotchPresentation { mode: NotchMode::Working, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "working…".into(), priority: 20 })
@@ -531,6 +566,14 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
         "cloudflare_public_url": cfg.cloudflare_public_url(),
         "user_id": cfg.user_id, "tunnel_domain": cfg.tunnel_domain,
         "prefer_tailscale": cfg.prefer_tailscale, "cloudflare_autostart": cfg.cloudflare_autostart,
+        "send_shortcut": cfg.send_shortcut, "sort_chats": cfg.sort_chats,
+        "compact_actions": cfg.compact_actions, "show_steps": cfg.show_steps,
+        "notify_failures": cfg.notify_failures, "notify_task_replies": cfg.notify_task_replies,
+        "launch_at_startup": cfg.launch_at_startup, "show_tray": cfg.show_tray,
+        "notch_idle": cfg.notch_idle, "notch_greeting": cfg.notch_greeting, "notch_on_top": cfg.notch_on_top,
+        "dock_visible": cfg.dock_visible, "dock_tuck": cfg.dock_tuck,
+        "tts_speed": cfg.tts_speed, "default_harness": cfg.default_harness, "default_model": cfg.default_model,
+        "hour_checks": cfg.hour_checks, "keep_running_in_background": cfg.keep_running_in_background,
     })))
 }
 
@@ -548,6 +591,24 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("tunnel_domain").and_then(|v| v.as_str()) { cfg.tunnel_domain = ob_core::config::Config::normalize_host(v); }
     if let Some(v) = body.get("prefer_tailscale").and_then(|v| v.as_bool()) { cfg.prefer_tailscale = v; }
     if let Some(v) = body.get("cloudflare_autostart").and_then(|v| v.as_bool()) { cfg.cloudflare_autostart = v; }
+    if let Some(v) = body.get("send_shortcut").and_then(|v| v.as_str()) { if v == "enter" || v == "ctrl-enter" { cfg.send_shortcut = v.into(); } }
+    if let Some(v) = body.get("sort_chats").and_then(|v| v.as_str()) { if ["unread", "recent", "manual"].contains(&v) { cfg.sort_chats = v.into(); } }
+    if let Some(v) = body.get("compact_actions").and_then(|v| v.as_bool()) { cfg.compact_actions = v; }
+    if let Some(v) = body.get("show_steps").and_then(|v| v.as_bool()) { cfg.show_steps = v; }
+    if let Some(v) = body.get("notify_failures").and_then(|v| v.as_bool()) { cfg.notify_failures = v; }
+    if let Some(v) = body.get("notify_task_replies").and_then(|v| v.as_bool()) { cfg.notify_task_replies = v; }
+    if let Some(v) = body.get("launch_at_startup").and_then(|v| v.as_bool()) { cfg.launch_at_startup = v; }
+    if let Some(v) = body.get("show_tray").and_then(|v| v.as_bool()) { cfg.show_tray = v; }
+    if let Some(v) = body.get("notch_idle").and_then(|v| v.as_bool()) { cfg.notch_idle = v; }
+    if let Some(v) = body.get("notch_greeting").and_then(|v| v.as_bool()) { cfg.notch_greeting = v; }
+    if let Some(v) = body.get("notch_on_top").and_then(|v| v.as_bool()) { cfg.notch_on_top = v; }
+    if let Some(v) = body.get("dock_visible").and_then(|v| v.as_bool()) { cfg.dock_visible = v; }
+    if let Some(v) = body.get("dock_tuck").and_then(|v| v.as_bool()) { cfg.dock_tuck = v; }
+    if let Some(v) = body.get("tts_speed").and_then(|v| v.as_f64()) { if v > 0.0 { cfg.tts_speed = v as f32; } }
+    if let Some(v) = body.get("default_harness").and_then(|v| v.as_str()) { cfg.default_harness = v.into(); }
+    if let Some(v) = body.get("default_model").and_then(|v| v.as_str()) { cfg.default_model = v.into(); }
+    if let Some(v) = body.get("hour_checks").and_then(|v| v.as_bool()) { cfg.hour_checks = v; }
+    if let Some(v) = body.get("keep_running_in_background").and_then(|v| v.as_bool()) { cfg.keep_running_in_background = v; }
     cfg.save().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -783,14 +844,17 @@ async fn orchestration_loop(st: AppState) {
 async fn hourly_update_checks(st: AppState) {
     loop {
         // Check at startup, then hourly (previously the first pass waited an hour).
-        for def in ob_core::harness::HARNESSES {
+        // Gated live by cfg.hour_checks so the Settings toggle takes effect
+        // without a daemon restart.
+        let enabled = st.cfg.lock().await.hour_checks;
+        if enabled { for def in ob_core::harness::HARNESSES {
             if let Ok(info) = st.registry.check_update(def.id).await {
                 if info.update_available {
                     let _ = st.tx.send(ServerEvent { kind: "harness.update".into(), agent_id: None,
                         payload: json!({"id": def.id, "latest": info.latest_version, "current": info.version}) });
                 }
             }
-        }
+        } }
         tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     }
 }
@@ -853,7 +917,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let st_loop = st.clone();
     tokio::spawn(orchestration_loop(st_loop));
-    if cfg.hour_checks { let s2 = st.clone(); tokio::spawn(hourly_update_checks(s2)); }
+    { let s2 = st.clone(); tokio::spawn(hourly_update_checks(s2)); }
     if cfg.cloudflare_autostart {
         // Named tunnel comes up with the daemon (credentials provisioned by
         // scripts/cloudflare-setup.sh, controlled via the `cf` CLI).
@@ -879,6 +943,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/agents", get(list_agents).post(create_agent))
         .route("/api/agents/{id}", axum::routing::put(update_agent).delete(delete_agent))
         .route("/api/agents/{id}/messages", get(agent_messages).post(send_message))
+        .route("/api/agents/{id}/files", get(agent_files))
         .route("/api/agents/{id}/messages/{mid}", axum::routing::delete(delete_message))
         .route("/api/agents/{id}/messages/{mid}/retry", post(retry_message))
         .route("/api/agents/{id}/stop", post(agent_stop))

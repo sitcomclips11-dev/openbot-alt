@@ -47,6 +47,10 @@ ICONS = [
     ("star", "Star"), ("notifications", "Notifications"), ("logout", "Logout"),
     ("login", "Login"), ("waving_hand", "WavingHand"), ("podcasts", "Podcasts"),
     ("celebration", "Celebration"),
+    ("bar_chart", "BarChart"), ("monitoring", "Monitoring"), ("keep", "Keep"),
+    ("keyboard_arrow_down", "KeyboardArrowDown"), ("filter_list", "FilterList"), ("storefront", "Storefront"),
+    ("folder", "Folder"), ("flare", "Flare"), ("more_horiz", "MoreHoriz"),
+    ("open_in_new", "OpenInNew"),
 ]
 
 TOKEN = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|-?\d*\.?\d+(?:e[-+]?\d+)?")
