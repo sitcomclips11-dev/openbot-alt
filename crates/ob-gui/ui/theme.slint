@@ -1,0 +1,41 @@
+// OpenBot Alt design tokens — single source for colour/shape/spacing.
+// Every surface in app.slint binds to Theme.* (no ad-hoc hex in layout code).
+export global Theme {
+    // surfaces, dark -> raised
+    out property <color> bg-app: #0d0d11;
+    out property <color> bg-rail: #09090d;
+    out property <color> bg-sidebar: #121218;
+    out property <color> bg-surface: #16161d;
+    out property <color> bg-card: #1b1b23;
+    out property <color> bg-input: #1f1f28;
+    out property <color> bg-hover: #23232e;
+    out property <color> bg-active: #2a2a36;
+    // lines
+    out property <color> border-subtle: #ffffff14;
+    out property <color> border-strong: #ffffff2b;
+    // text
+    out property <color> text-primary: #f2f2f5;
+    out property <color> text-secondary: #c9c9d4;
+    out property <color> text-muted: #9a9aa6;
+    out property <color> text-faint: #6d6d7a;
+    // semantics / brand
+    out property <color> accent: #8b5cf6;
+    out property <color> accent-strong: #7c3aed;
+    out property <color> link: #7dd3fc;
+    out property <color> success: #3ecf8e;
+    out property <color> warning: #f0b429;
+    out property <color> danger: #e5484d;
+    out property <color> orange: #f08a24;
+    out property <color> user-bubble: #2b4c7e;
+    // shape
+    out property <length> r-sm: 8px;
+    out property <length> r-md: 12px;
+    out property <length> r-lg: 16px;
+    out property <length> r-xl: 20px;
+    // spacing scale
+    out property <length> sp-xs: 4px;
+    out property <length> sp-sm: 8px;
+    out property <length> sp-md: 12px;
+    out property <length> sp-lg: 16px;
+    out property <length> sp-xl: 24px;
+}

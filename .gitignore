@@ -1,0 +1,6 @@
+/target/
+android/.gradle/
+android/app/build/
+android/local.properties
+*.part
+DOWNLOADED_FROM.txt

@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenBot Alt daemon (openbotd)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/home/ys01/.local/bin/openbotd
+Restart=on-failure
+RestartSec=2
+# STT/harness children inherit this environment; keep HOME for config/data dirs.
+Environment=HOME=/home/ys01
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,27 @@
+[package]
+name = "ob-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "openbotd: headless Rust daemon (axum HTTP+WS), tray/background mode, harness orchestration, tunnels"
+
+[[bin]]
+name = "openbotd"
+path = "src/main.rs"
+
+[dependencies]
+ob-core = { path = "../ob-core" }
+ob-stt = { path = "../ob-stt" }
+ob-tts = { path = "../ob-tts" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors"] }
+futures-util = "0.3"
+chrono.workspace = true
+uuid.workspace = true
+reqwest.workspace = true

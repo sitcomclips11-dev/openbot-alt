@@ -1,0 +1,51 @@
+OpenBot Alt — licences & attribution
+====================================
+
+This project's own code is MIT licensed (see Cargo.toml / file headers).
+
+Bot avatar (Bloub)
+------------------
+The bot silhouette profiles, customizer shapes, expressions, gaze/blink
+model and state poses are ported from @norbert_bodziony/bloub 0.7.0
+(https://github.com/NorbertBodziony/bloub), MIT licence:
+
+  Copyright (c) Jérémy Perret
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the "Software"),
+  to deal in the Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Upstream OpenBot (reference only)
+---------------------------------
+Behaviour/architecture facts (provider list, runtime resolution precedence,
+model-listing methods, queue/tray/island behaviour) were studied from
+nightly-labs/openbot (Polyform Strict/Noncommercial source-available).
+No code from that repository is included in this project; the daemon, GUI,
+harness clients and Android app are original Rust/Kotlin implementations.
+"OpenBot" is a trademark of its respective owner; this project is an
+independent alternative and is not affiliated with or endorsed by them.
+
+Dictation animation reference
+-----------------------------
+Layout/motion numbers for the DotScope dictation UI were studied from
+anomalyco/opencode-android (MIT) and reimplemented in Rust/Kotlin.
+
+Speech model
+------------
+Cohere Transcribe 2.0 Nano weights (CohereLabs/cohere-transcribe-2.0-nano,
+Apache-2.0) via onnx-community/cohere-transcribe-2.0-nano-ONNX, downloaded
+at runtime; no weights are vendored in this repository.

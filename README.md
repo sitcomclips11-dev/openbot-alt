@@ -1,0 +1,107 @@
+# OpenBot Alt
+
+A Rust-native, low-RAM alternative to [nightly-labs/openbot](https://github.com/nightly-labs/openbot):
+same local-first idea — persistent AI teammates (Codex, Claude, Grok, OpenCode,
+Gemini, Cursor, Cline, Kimi, Devin, Copilot, Mistral, Hermes…), per-agent
+workspaces + FIFO queues, live model catalogues pulled from each harness,
+managed CLI downloads with hourly update checks, phone control — rebuilt as:
+
+| Piece | Upstream openbot | This project |
+|---|---|---|
+| Daemon / host | Electron main + TS backend + SQLite | **`openbotd`**: single Rust binary (axum/tokio), loopback HTTP+WS, headless/systemd |
+| Desktop GUI | Electron + SolidJS (Chromium) | **`openbot-gui`**: native Slint (native text rendering), system tray, close-to-tray, dynamic-island notch window |
+| Mobile app | Expo/React Native | **Kotlin + Jetpack Compose** (`android/`), QR pairing, on-device STT |
+| Bot avatar | Bloub SVG (`@norbert_bodziony/bloub`, MIT) | Same Bloub shapes/poses/expressions ported to Rust (Slint paths) and Kotlin (Compose Canvas), layered gradients/specular for the 3D plush look |
+| Dictation animation | — | opencode-android **DotScope** LED oscilloscope + hold-to-talk circle (ported specs) |
+| STT | cloud APIs | **Fully local**: Cohere Transcribe 2 Nano 450M (q4f16, CPU, verified) + Cohere Transcribe 2 (2B, GPU via CUDA/DirectML) downloadable models, auto-downloaded, always-on clean-mode VAD; optional Groq Whisper-large-v3-turbo by API key |
+| TTS | cloud APIs | **Fully local, downloadable voices**: Kokoro-82M (54 voices, sherpa-onnx), Pocket TTS (Kyutai), Supertonic 3 (direct ONNX, verified live) |
+| Reachability | WebRTC/Signal (Cloudflare tunnel retired upstream) | **Cloudflare Tunnel** primary: whole app at `https://bot.yellod.dpdns.org`, each user/server at `https://<user-id>.bot.yellod.dpdns.org` (same tunnel, wildcard ingress; quick-tunnel fallback). **Tailscale** private secondary: per-user tailnet login in-app, MagicDNS direct, devices only on your tailnet. See `docs/networking.md` |
+
+## Status (verified on the dev machine, 2026-12-13)
+
+- ✅ `cargo test --workspace` green (Bloub math, SHA-256, VAD/segmenter, DotScope, q4f16 file selection, mel frontend).
+- ✅ Daemon E2E: pair → create agent → queue message → real OpenCode run (`opencode/big-pickle`, free model pulled **live** via `opencode models`) → assistant replied through the FIFO queue.
+- ✅ Harness detection: env override → managed → system precedence; found OpenCode 2.5.1 + Antigravity on this machine.
+- ✅ STT model auto-download (q4f16 encoder+decoder, 373 MB) and **real local transcription on CPU**:
+  `POST /api/stt/transcribe` on the JFK test wav → *"Ask not what your country can do for you. Ask what you can do for your country."* (~4 s incl. load).
+- ✅ GUI builds (Slint 1.19) with animated Bloub bot (80 fps morph/blink/gaze; **Classic** + **Felt** styles), Dynamic Island notch (spring pill, greeting wave/flip, hover-expand), AgentDock side panel (all bots as seats), system tray, DotScope dictation bar, icon rail + bottom computer switcher, and a full Settings page (Appearance / Speech-to-text / Text-to-speech / Providers / Network / About) mirroring upstream's menu organisation (see `docs/research-openbot-menus.md`). Verified side-by-side against the original OpenBot 0.88.0 app (screenshots in `target/e2e/`).
+- ✅ Android: `./gradlew :app:assembleDebug` **builds** (103 MB debug APK, ONNX Runtime native libs included; CameraX QR pairing, local Cohere STT service). On-device run pending.
+- ✅ TTS: Supertonic 3 direct-ONNX synthesis verified live (44.1 kHz); Kokoro-82M (54 voices) via provisioned sherpa-onnx runtime; Pocket TTS download provisioned (decode pending). All downloadable/selectable from Settings.
+- ⏳ Desktop always-on mic dictation (`--features stt-live`) needs ALSA headers on Linux (`sudo apt install libasound2-dev`).
+
+See **BLOCKERS.md** for the honest remaining-work list, and `docs/` for the
+research reports (openbot backend, animations, Cohere STT, Rust stack).
+
+## Build & run (Linux x86_64 / Windows x86_64)
+
+```bash
+# daemon + GUI (default features; STT download/VAD included, ONNX decode needs `onnx`)
+cargo build --workspace
+cargo build -p ob-server --features ob-stt/onnx   # required for /api/stt/transcribe decode
+./target/debug/openbotd &                          # listens on 127.0.0.1:4319
+./target/debug/openbot-gui                         # attaches to daemon (spawns it if absent)
+
+# desktop always-on mic dictation (Linux needs: sudo apt install libasound2-dev)
+cargo build -p ob-gui --features stt-live
+
+# release (small, low-RAM)
+cargo build --release --workspace
+```
+
+`openbotd` runs headless (systemd user service in `scripts/`), keeps working
+with the GUI closed (tray), checks harness updates hourly, and auto-downloads
+the Cohere Nano STT model on first run (config: `~/.config/openbot-alt/config.json`).
+
+### Networking / pairing
+
+1. Desktop GUI shows a 6-digit pairing code (or use `/api/pair/start`).
+2. Phone app: enter server URL + code, or scan `openbot-alt://pair?url=…&code=…`.
+3. Reachability (Settings → Network): **Cloudflare (primary)** — the app
+   runs at `https://bot.yellod.dpdns.org`; set a user-id and your install
+   becomes `https://<user-id>.bot.yellod.dpdns.org` on the same named
+   tunnel (token-authenticated API behind TLS). **Tailscale (private)** —
+   "Connect Tailscale…" opens your own tailnet login; once connected the
+   app is reachable only by your tailnet devices at
+   `http://<device>.<tailnet>.ts.net:4319` (auto-detected). Local use needs
+   neither. Full model + one-time DNS steps: `docs/networking.md`.
+
+### Android
+
+```bash
+cd android
+./gradlew :app:assembleDebug   # needs JDK 17 + Android SDK 35; or open in Android Studio
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The Android app is a client (agents/chat/harnesses) with the Bloub bot and
+DotScope dictation, plus fully-local STT: the Cohere Nano model downloads via
+WorkManager after first launch and an always-on foreground service
+(microphone type) transcribes on-device in clean mode.
+
+## Layout
+
+```
+crates/ob-core    harness registry/detection/live-models/updates, ACP+Codex clients,
+                  orchestration store, tunnels, Bloub math, DotScope sim, protocol
+crates/ob-stt     Cohere Nano download (q4f16), mel frontend, ONNX engine (ort),
+                  energy VAD + always-on clean-mode segmenter, mic capture (cpal)
+crates/ob-server  openbotd: HTTP+WS API, pairing, FIFO orchestration worker, tunnels
+crates/ob-gui     Slint GUI: Bloub bot (Classic + Felt), notch/dynamic island, AgentDock,
+                   tray, DotScope composer; design tokens in ui/theme.slint, 98 native
+                   vector icons in ui/icons.slint (Material Symbols, generated)
+android/          Kotlin Compose client + local STT (ONNX Runtime Android)
+docs/             research reports + protocol/state docs + networking.md
+scripts/          systemd units + install helpers + gui-verify.sh (virtual-display
+                   screenshot/input verification loop on Xvfb :99)
+```
+
+## Credits / licence
+
+New code: MIT (see `NOTICE`). The bot avatar geometry/poses/expressions are
+ported from `@norbert_bodziony/bloub` 0.7.0 (MIT, Jérémy Perret) with
+attribution. Desktop icons are Google Material Symbols Outlined (Apache-2.0),
+compiled to native Slint vector paths (`scripts/gen_material_icons.py`).
+Architecture/behaviour facts were studied from the open-source
+nightly-labs/openbot repository (Polyform Noncommercial — no code copied;
+see NOTICE). “OpenBot” is a trademark of its respective owner; this is an
+independent alternative implementation.
