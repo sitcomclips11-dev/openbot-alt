@@ -53,6 +53,60 @@ pub fn cloudflared_bin() -> Option<PathBuf> {
     crate::harness::which("cloudflared")
 }
 
+fn parse_credentials_tunnel_id(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let obj = value.as_object()?;
+    for (key, candidate) in obj {
+        if matches!(key.to_ascii_lowercase().as_str(), "tunnelid" | "tunnel_id" | "id") {
+            if let Some(id) = candidate.as_str().map(str::trim).filter(|id| !id.is_empty()) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the locally-managed tunnel credential file and its tunnel ID.
+///
+/// The canonical app-owned location is
+/// `<config_dir>/cloudflared/<tunnel-name>.json` (0600 when provisioned by
+/// the setup tooling). A caller-provided tunnel ID is honoured first, then
+/// cloudflared's conventional `<tunnel-id>.json` locations. We intentionally
+/// do **not** fall back to an arbitrary JSON file: picking another tunnel's
+/// credentials would silently route this app through the wrong tunnel.
+pub fn named_tunnel_credentials(
+    cfg: &crate::config::Config,
+    requested_tunnel_id: &str,
+) -> Option<(PathBuf, String)> {
+    let requested = requested_tunnel_id.trim();
+    let config_cloudflared = crate::config_dir().join("cloudflared");
+    let home_cloudflared = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".cloudflared"));
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if !requested.is_empty() {
+        candidates.push(config_cloudflared.join(format!("{requested}.json")));
+        if let Some(dir) = &home_cloudflared {
+            candidates.push(dir.join(format!("{requested}.json")));
+        }
+    }
+    candidates.push(config_cloudflared.join(format!("{}.json", cfg.cloudflare_tunnel_name)));
+    if let Some(dir) = &home_cloudflared {
+        candidates.push(dir.join(format!("{}.json", cfg.cloudflare_tunnel_name)));
+    }
+
+    for path in candidates {
+        if let Some(id) = parse_credentials_tunnel_id(&path) {
+            if requested.is_empty() || id == requested {
+                return Some((path, id));
+            }
+        }
+    }
+    None
+}
+
 pub async fn tailscale_status(port: u16) -> (bool, Option<String>, Option<String>, Option<String>) {
     let Some(bin) = crate::harness::which("tailscale") else { return (false, None, None, None) };
     let Ok(out) = tokio::time::timeout(std::time::Duration::from_secs(5),
@@ -87,12 +141,16 @@ pub async fn status(cfg: &crate::config::Config) -> TunnelStatus {
     }
 }
 
-/// Generate `cloudflared` config for a named tunnel routed at the user sub-url.
-/// Returns config path. DNS: CNAME `<user_id>.<domain>` → `<tunnel-id>.cfargotunnel.com`
-/// (created with `cloudflared tunnel route dns <name> <host>`; we emit the command).
-pub fn write_cloudflare_config(cfg: &crate::config::Config, credentials_file: &Path, tunnel_id: &str) -> anyhow::Result<PathBuf> {
-    let dir = crate::config_dir().join("cloudflared");
-    std::fs::create_dir_all(&dir)?;
+fn yaml_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Render the locally-managed cloudflared config YAML.
+///
+/// Hostnames are always quoted: an unquoted wildcard (`*.example.com`) is a
+/// YAML alias token and cloudflared rejects the whole file (`did not find
+/// expected alphabetic or numeric character`).
+pub fn render_cloudflare_config(cfg: &crate::config::Config, credentials_file: &Path, tunnel_id: &str) -> String {
     let domain = crate::config::Config::normalize_host(&cfg.tunnel_domain);
     let host = cfg.cloudflare_public_url()
         .map(|u| u.trim_start_matches("https://").to_string())
@@ -101,24 +159,32 @@ pub fn write_cloudflare_config(cfg: &crate::config::Config, credentials_file: &P
     // `*.<domain>` (per-user subdomains share this tunnel), then the apex
     // domain — deduped. First match wins in cloudflared.
     let mut hosts: Vec<String> = Vec::new();
-    let mut candidates = vec![host.clone()];
+    let mut candidates = vec![host];
     if !domain.is_empty() {
         candidates.push(format!("*.{domain}"));
-        candidates.push(domain.clone());
+        candidates.push(domain);
     }
     for h in candidates {
         if !h.is_empty() && !hosts.contains(&h) { hosts.push(h); }
     }
-    let port = cfg.port;
-    let ingress: String = hosts.iter().map(|h| format!("  - hostname: {h}\n    service: http://127.0.0.1:{port}\n")).collect();
-    let yaml = format!(
-        "tunnel: {tunnel_id}\ncredentials-file: {cred}\ningress:\n{ingress}  - service: http_status:404\n",
-        tunnel_id = tunnel_id,
-        cred = credentials_file.display(),
-        ingress = ingress,
-    );
+    let ingress: String = hosts.iter()
+        .map(|h| format!("  - hostname: {}\n    service: {}\n", yaml_quote(h), yaml_quote(&format!("http://127.0.0.1:{}", cfg.port))))
+        .collect();
+    format!(
+        "tunnel: {}\ncredentials-file: {}\ningress:\n{}  - service: http_status:404\n",
+        yaml_quote(tunnel_id),
+        yaml_quote(&credentials_file.display().to_string()),
+        ingress,
+    )
+}
+
+/// Generate `cloudflared` config for a named tunnel routed at the user sub-url.
+/// Returns config path. DNS: CNAME `<user_id>.<domain>` → `<tunnel-id>.cfargotunnel.com`.
+pub fn write_cloudflare_config(cfg: &crate::config::Config, credentials_file: &Path, tunnel_id: &str) -> anyhow::Result<PathBuf> {
+    let dir = crate::config_dir().join("cloudflared");
+    std::fs::create_dir_all(&dir)?;
     let path = dir.join("config.yml");
-    std::fs::write(&path, yaml)?;
+    std::fs::write(&path, render_cloudflare_config(cfg, credentials_file, tunnel_id))?;
     Ok(path)
 }
 
@@ -126,4 +192,38 @@ pub fn route_dns_command(tunnel_name: &str, cfg: &crate::config::Config) -> Opti
     let url = cfg.cloudflare_public_url()?;
     let host = url.trim_start_matches("https://");
     Some(format!("cloudflared tunnel route dns {tunnel_name} {host}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_credentials_tunnel_id_accepts_cloudflared_and_snake_case() {
+        let dir = std::env::temp_dir().join(format!("ob-tunnel-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.json");
+        std::fs::write(&a, r#"{"AccountTag":"acct","TunnelID":"11111111-1111-1111-1111-111111111111","TunnelSecret":"c2VjcmV0"}"#).unwrap();
+        assert_eq!(parse_credentials_tunnel_id(&a).as_deref(), Some("11111111-1111-1111-1111-111111111111"));
+
+        let b = dir.join("b.json");
+        std::fs::write(&b, r#"{"tunnel_id":"22222222-2222-2222-2222-222222222222"}"#).unwrap();
+        assert_eq!(parse_credentials_tunnel_id(&b).as_deref(), Some("22222222-2222-2222-2222-222222222222"));
+
+        let c = dir.join("c.json");
+        std::fs::write(&c, r#"{"TunnelSecret":"c2VjcmV0"}"#).unwrap();
+        assert_eq!(parse_credentials_tunnel_id(&c), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn render_cloudflare_config_quotes_wildcard_hostname() {
+        let cfg = crate::config::Config::default();
+        let yaml = render_cloudflare_config(&cfg, Path::new("/tmp/creds.json"), "11111111-1111-1111-1111-111111111111");
+        assert!(yaml.contains("hostname: \"*.bot.yellod.dpdns.org\""), "wildcard must be quoted:\n{yaml}");
+        assert!(yaml.contains("hostname: \"bot.yellod.dpdns.org\""), "{yaml}");
+        assert!(yaml.contains("tunnel: \"11111111-1111-1111-1111-111111111111\""), "{yaml}");
+        assert!(yaml.contains("credentials-file: \"/tmp/creds.json\""), "{yaml}");
+        assert!(yaml.trim_end().ends_with("- service: http_status:404"), "{yaml}");
+    }
 }

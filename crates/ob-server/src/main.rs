@@ -318,28 +318,24 @@ async fn tunnels(State(st): State<AppState>, h: HeaderMap) -> Result<Json<ob_cor
 
 async fn cf_start(State(st): State<AppState>, h: HeaderMap, Json(body): Json<Value>) -> Result<Json<Value>, StatusCode> {
     require_auth(&st, &h).await?;
-    prune_cf_child(&st).await;
+    let mode = body.get("mode").and_then(|m| m.as_str()).unwrap_or("quick").to_string();
+    let tunnel_id = body.get("tunnel_id").and_then(|t| t.as_str()).unwrap_or("").to_string();
+    start_cf(&st, &mode, &tunnel_id).await
+}
+
+async fn start_cf(st: &AppState, mode: &str, requested_tunnel_id: &str) -> Result<Json<Value>, StatusCode> {
+    prune_cf_child(st).await;
     if st.cf_child.lock().await.is_some() {
         return Ok(Json(json!({"ok": true, "already_running": true})));
     }
     let cfg = st.cfg.lock().await.clone();
     let bin = ob_core::tunnel::cloudflared_bin().ok_or(StatusCode::BAD_REQUEST)?;
-    let mode = body.get("mode").and_then(|m| m.as_str()).unwrap_or("quick");
     let args: Vec<String> = if mode == "named" {
-        // Credential discovery: config-dir copy first, then ~/.cloudflared/<tunnel-id>.json
-        // (where `cloudflared tunnel create` actually puts it), then any *.json there.
-        let tunnel_id = body.get("tunnel_id").and_then(|t| t.as_str()).unwrap_or("").to_string();
-        let mut creds = ob_core::config_dir().join("cloudflared").join(format!("{}.json", cfg.cloudflare_tunnel_name));
-        if !creds.exists() {
-            if let Ok(home) = std::env::var("HOME") {
-                let cf_dir = std::path::PathBuf::from(home).join(".cloudflared");
-                let by_id = if tunnel_id.is_empty() { cf_dir.join(format!("{}.json", cfg.cloudflare_tunnel_name)) } else { cf_dir.join(format!("{tunnel_id}.json")) };
-                if by_id.exists() { creds = by_id; }
-                else if let Ok(rd) = std::fs::read_dir(&cf_dir) {
-                    if let Some(p) = rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().map(|x| x == "json").unwrap_or(false)) { creds = p; }
-                }
-            }
-        }
+        // Resolve the app-owned credentials file (created by `cf tunnels create`
+        // + the setup tooling) and derive the tunnel ID from it. An empty ID
+        // previously produced an invalid cloudflared config.
+        let (creds, tunnel_id) = ob_core::tunnel::named_tunnel_credentials(&cfg, requested_tunnel_id)
+            .ok_or(StatusCode::BAD_REQUEST)?;
         let conf = ob_core::tunnel::write_cloudflare_config(&cfg, &creds, &tunnel_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         vec!["tunnel".into(), "--config".into(), conf.to_string_lossy().into_owned(), "run".into(), cfg.cloudflare_tunnel_name.clone()]
     } else {
@@ -534,7 +530,7 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
         "stt_always_on_clean_mode": cfg.stt_always_on_clean_mode,
         "cloudflare_public_url": cfg.cloudflare_public_url(),
         "user_id": cfg.user_id, "tunnel_domain": cfg.tunnel_domain,
-        "prefer_tailscale": cfg.prefer_tailscale,
+        "prefer_tailscale": cfg.prefer_tailscale, "cloudflare_autostart": cfg.cloudflare_autostart,
     })))
 }
 
@@ -551,6 +547,7 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("user_id").and_then(|v| v.as_str()) { cfg.user_id = v.trim().trim_start_matches('@').into(); }
     if let Some(v) = body.get("tunnel_domain").and_then(|v| v.as_str()) { cfg.tunnel_domain = ob_core::config::Config::normalize_host(v); }
     if let Some(v) = body.get("prefer_tailscale").and_then(|v| v.as_bool()) { cfg.prefer_tailscale = v; }
+    if let Some(v) = body.get("cloudflare_autostart").and_then(|v| v.as_bool()) { cfg.cloudflare_autostart = v; }
     cfg.save().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -857,6 +854,17 @@ async fn main() -> anyhow::Result<()> {
     let st_loop = st.clone();
     tokio::spawn(orchestration_loop(st_loop));
     if cfg.hour_checks { let s2 = st.clone(); tokio::spawn(hourly_update_checks(s2)); }
+    if cfg.cloudflare_autostart {
+        // Named tunnel comes up with the daemon (credentials provisioned by
+        // scripts/cloudflare-setup.sh, controlled via the `cf` CLI).
+        let s3 = st.clone();
+        tokio::spawn(async move {
+            match start_cf(&s3, "named", "").await {
+                Ok(v) => tracing::info!("cloudflare named tunnel autostart: {:?}", v.0),
+                Err(code) => tracing::warn!("cloudflare named tunnel autostart skipped/failed: {code}"),
+            }
+        });
+    }
 
     let app = Router::new()
         .route("/health", get(health))

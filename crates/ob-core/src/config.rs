@@ -8,6 +8,8 @@ pub struct Config {
     pub user_id: String,       // for cloudflare sub-url: https://<user_id>.<domain>
     pub tunnel_domain: String, // e.g. openbot.run-style own domain; empty = quick tunnel
     pub cloudflare_tunnel_name: String,
+    #[serde(default)]
+    pub cloudflare_autostart: bool, // start the named tunnel with the daemon (needs credentials provisioned)
     pub prefer_tailscale: bool,
     pub auto_download_harnesses: bool,
     pub auto_download_stt_on_first_run: bool,
@@ -56,6 +58,7 @@ impl Default for Config {
             // user_id as a further subdomain: https://<user_id>.bot.yellod.dpdns.org
             tunnel_domain: "bot.yellod.dpdns.org".into(),
             cloudflare_tunnel_name: "openbot-alt".into(),
+            cloudflare_autostart: false,
             prefer_tailscale: false,
             auto_download_harnesses: false,
             auto_download_stt_on_first_run: true,

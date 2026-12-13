@@ -32,16 +32,40 @@ How it works in code (`crates/ob-core/src/tunnel.rs`, `config.rs`):
   first, then `*.<domain>` (all user subdomains share the tunnel), then apex.
 - Pairing URLs prefer the Cloudflare URL unless `prefer_tailscale` is set.
 
-One-time setup per tunnel owner (interactive Cloudflare login):
+Provisioning is done with the **`cf` CLI** (Cloudflare's current CLI; it
+shares the Wrangler OAuth login — `cf auth login` / `wrangler login`):
 
 ```bash
-cloudflared tunnel login
-cloudflared tunnel create openbot-alt        # prints tunnel id + credentials json
-cloudflared tunnel route dns openbot-alt bot.yellod.dpdns.org
-cloudflared tunnel route dns openbot-alt '*.bot.yellod.dpdns.org'
-# credentials land in ~/.cloudflared/<tunnel-id>.json; copy/point the app's
-# generated config at it, then Settings → Network → "Start named tunnel".
+scripts/cloudflare-setup.sh   # idempotent: find-or-create tunnel, write
+                              # credentials (0600), route DNS, print status
 ```
+
+Under the hood that runs:
+
+```bash
+cf tunnels create --name openbot-alt --config-source local --tunnel-secret <generated>
+cf dns records create -z yellod.dpdns.org --body '{"type":"CNAME","name":"bot.yellod.dpdns.org","content":"<tunnel-id>.cfargotunnel.com","proxied":true}'
+cf dns records create -z yellod.dpdns.org --body '{"type":"CNAME","name":"*.bot.yellod.dpdns.org","content":"<tunnel-id>.cfargotunnel.com","proxied":true}'
+cf tunnels list        # inspect / control: get, connections list, delete…
+```
+
+Credentials land in `~/.config/openbot-alt/cloudflared/openbot-alt.json`
+(app-owned canonical location) and `~/.cloudflared/<tunnel-id>.json`.
+Then either start it from the app (Settings → Network → "Start named
+tunnel") or set `"cloudflare_autostart": true` in
+`~/.config/openbot-alt/config.json` so the tunnel comes up with the daemon.
+Live on the reference machine: `https://bot.yellod.dpdns.org/health` → 200,
+tunnel status `healthy` (4 connector connections) via `cf tunnels get`.
+
+**TLS caveat for per-user hosts:** Cloudflare Universal SSL covers the zone
+apex and one wildcard level (`*.yellod.dpdns.org`), which includes
+`bot.yellod.dpdns.org`. Per-user hosts (`alice.bot.yellod.dpdns.org`) are
+two labels below the zone apex and need an **Advanced Certificate**
+(`*.bot.yellod.dpdns.org` via ACM, a paid zone add-on — `cf ssl
+certificate-packs create --type advanced …` returns error 1450 without it).
+The wildcard DNS + ingress are already provisioned, so per-user URLs start
+working over valid TLS the moment ACM is enabled; until then the apex host
+(which this server install uses) is fully served.
 
 Fallback: **Quick tunnel** (Settings → Network → "Quick tunnel") runs
 `cloudflared tunnel --url http://127.0.0.1:4319` and yields a random
