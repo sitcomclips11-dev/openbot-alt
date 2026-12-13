@@ -46,7 +46,7 @@ pub fn sherpa_bin() -> Option<PathBuf> {
     find_file(&tts_root().join("sherpa-runtime"), name)
 }
 
-fn sherpa_lib_dir() -> Option<PathBuf> {
+pub(crate) fn sherpa_lib_dir() -> Option<PathBuf> {
     let bin = sherpa_bin()?;
     // runtime layout: <root>/bin/<binary> + <root>/lib/*
     bin.parent()?.parent().map(|r| r.join("lib"))
@@ -82,6 +82,19 @@ impl TtsEngine for KokoroEngine {
         } else {
             VOICES.iter().position(|v| *v == voice_id).ok_or_else(|| TtsError::VoiceNotFound(voice_id.into()))?
         };
+        // Chunk long text (single-argv synth hits ARG_MAX / flag-parsing hazards).
+        let chunks = crate::split_text_chunks(text, 400);
+        if chunks.len() <= 1 {
+            return self.synth_once(&bin, &mdir, &model_path, sid, speed, text);
+        }
+        let mut wavs = Vec::new();
+        for c in &chunks { wavs.push(self.synth_once(&bin, &mdir, &model_path, sid, speed, c)?); }
+        Ok(crate::concat_wavs(&wavs, 24000))
+    }
+}
+
+impl KokoroEngine {
+    fn synth_once(&self, bin: &std::path::Path, mdir: &std::path::Path, model_path: &std::path::Path, sid: usize, speed: f32, text: &str) -> Result<Vec<u8>> {
         let tmp = std::env::temp_dir().join(format!("ob-kokoro-{}-{}.wav",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
@@ -123,15 +136,16 @@ impl TtsEngine for KokoroEngine {
                 cmd.env("PATH", format!("{};{}", lib.display(), cur));
             }
         }
-        let out = cmd.output()
-            .map_err(|e| TtsError::Other(anyhow::anyhow!("sherpa-onnx-offline-tts spawn: {e}")))?;
+        let out = crate::run_with_timeout(&mut cmd, std::time::Duration::from_secs(180))
+            .map_err(|e| TtsError::Other(anyhow::anyhow!("sherpa-onnx-offline-tts spawn/timeout: {e}")))?;
+        let wav = std::fs::read(&tmp);
+        let _ = std::fs::remove_file(&tmp); // always clean up, incl. failure paths
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(TtsError::Other(anyhow::anyhow!("sherpa kokoro failed ({}): {}", out.status, stderr.lines().last().unwrap_or(""))));
+            let mut tail: Vec<&str> = stderr.lines().rev().take(3).collect();
+            tail.reverse();
+            return Err(TtsError::Other(anyhow::anyhow!("sherpa kokoro failed ({}): {}", out.status, tail.join(" | "))));
         }
-        let wav = std::fs::read(&tmp)
-            .map_err(|e| TtsError::Other(anyhow::anyhow!("read kokoro wav: {e}")))?;
-        let _ = std::fs::remove_file(&tmp);
-        Ok(wav)
+        wav.map_err(|e| TtsError::Other(anyhow::anyhow!("read kokoro wav: {e}")))
     }
 }

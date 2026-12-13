@@ -38,6 +38,19 @@ pub fn data_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from(".openbot-alt"))
 }
 
+/// Single-instance guard: exclusive file lock on `<data_dir>/<name>.lock`.
+/// Returns the held file on success (keep it alive for the process lifetime);
+/// `None` means another instance is already running.
+pub fn instance_lock(name: &str) -> Option<std::fs::File> {
+    use fs2::FileExt;
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut f = std::fs::OpenOptions::new().create(true).write(true)
+        .open(dir.join(format!("{name}.lock"))).ok()?;
+    f.try_lock_exclusive().ok()?;
+    Some(f)
+}
+
 pub fn config_dir() -> std::path::PathBuf {
     directories::ProjectDirs::from("run", "openbot-alt", "openbot-alt")
         .map(|d| d.config_dir().to_path_buf())

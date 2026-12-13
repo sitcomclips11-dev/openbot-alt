@@ -11,8 +11,24 @@ use ob_core::bloub::*;
 use ob_core::dotscope::DotScope;
 use ob_core::protocol::*;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// Status-line flash deadline (epoch ms): poll only writes the default status
+/// when no recent action flash is active — action feedback used to be
+/// overwritten by the next poll tick (~0.9 s) and effectively invisible.
+static STATUS_UNTIL: AtomicI64 = AtomicI64::new(0);
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+fn flash_status(ui_w: &slint::Weak<MainWindow>, msg: String) {
+    STATUS_UNTIL.store(now_ms() + 4500, Ordering::SeqCst);
+    let ui_c = ui_w.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(u) = ui_c.upgrade() { u.set_status_line(msg.into()); }
+    });
+}
 
 const CS: f64 = 40.0; // bot radius px in 120px box (body ≈67% like bloub viewBox)
 const CX: f64 = 60.0;
@@ -107,13 +123,18 @@ struct BotState {
     notif: Option<(f64, f64, f64, f64)>,
     rings_extra: bool,
     style: String, // "classic" | "felt" (exact OpenBot plush approximation)
+    // dictation DotScope lives here so the 80fps render timer can step it
+    // (previously stepped at poll rate ~0.9s = visibly steppy animation)
+    scope: DotScope,
+    sim_phase: f64,
 }
 
 impl BotState {
     fn new() -> Self {
         Self { shape: "cercle".into(), expr_id: "neutre".into(), color: "#3b93f0".into(), mood: Mood::Idle,
             hover_idx: 0, hover_until: 0.0, started: Instant::now(), cur_sil: None, cur_gaze: REST_GAZE,
-            cur_split: EYE_SPLIT, cur_eyes: pair0(), cur_eye_alpha: 1.0, dots: vec![], notif: None, rings_extra: false, style: "classic".into() }
+            cur_split: EYE_SPLIT, cur_eyes: pair0(), cur_eye_alpha: 1.0, dots: vec![], notif: None, rings_extra: false, style: "classic".into(),
+            scope: DotScope::new(), sim_phase: 0.0 }
     }
     fn t(&self) -> f64 { self.started.elapsed().as_secs_f64() }
 
@@ -273,15 +294,19 @@ pub struct MicState {
 pub type SharedMic = Arc<std::sync::Mutex<MicState>>;
 
 #[cfg(feature = "stt-live")]
-fn spawn_mic_thread(mic: SharedMic) {
+fn spawn_mic_thread(mic: SharedMic) -> bool {
     use ob_stt::Transcriber;
     let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
     if ob_stt::download::mic::spawn_mic(tx, Default::default()).is_err() {
-        return;
+        tracing::warn!("desktop mic capture failed to start (no input device?)");
+        return false;
     }
+    // Honour the Settings-selected STT model instead of hardcoding Nano.
+    let model_id = ob_core::Config::load_or_default().stt_model;
+    let engine_dir = ob_stt::download::dir_for_model(&model_id);
     std::thread::spawn(move || {
         let mut seg = ob_stt::SpeechSegmenter::new(Default::default());
-        let mut engine = ob_stt::CohereEngine::new(ob_stt::download::model_dir());
+        let mut engine = ob_stt::CohereEngine::new(engine_dir);
         let mut acc = String::new();
         while let Ok(chunk) = rx.recv() {
             let listening = mic.lock().map(|m| m.listening).unwrap_or(false);
@@ -305,6 +330,7 @@ fn spawn_mic_thread(mic: SharedMic) {
             }
         }
     });
+    true
 }
 
 
@@ -316,6 +342,7 @@ pub struct NotchState {
     pub mode: String,
     pub title: String,
     pub subtitle: String,
+    pub ear_mood: String,
     pub w: f64, pub h: f64,
     pub vw: f64, pub vh: f64,
     pub hovered: bool,
@@ -331,7 +358,7 @@ pub struct NotchState {
 impl Default for NotchState {
     fn default() -> Self {
         let now = Instant::now();
-        Self { mode: "idle".into(), title: "OpenBot Alt".into(), subtitle: String::new(),
+        Self { mode: "idle".into(), title: "OpenBot Alt".into(), subtitle: String::new(), ear_mood: String::new(),
             w: 268.0, h: 32.0, vw: 0.0, vh: 0.0, hovered: false, hover_since: None, leave_since: None,
             click_expanded: false, center_x: 0, top_y: 0, positioned: false, started: now, last_step: now }
     }
@@ -409,6 +436,7 @@ impl NotchState {
         notch.set_expanded(self.expanded() || hold);
         notch.set_notch_title(self.title.clone().into());
         notch.set_subtitle(self.subtitle.clone().into());
+        notch.set_ear_bot_mood(self.ear_mood.clone().into());
         // greeting (idle only) / badge (other modes)
         let t = self.started.elapsed().as_secs_f64();
         let idle = self.mode == "idle";
@@ -552,6 +580,63 @@ impl Client {
     async fn post_raw(&self, path: &str, body: Value) -> Option<Value> {
         self.http.post(format!("{}{path}", self.base)).json(&body).send().await.ok()?.json().await.ok()
     }
+    async fn delete(&self, path: &str) -> bool {
+        self.http.delete(format!("{}{path}", self.base)).bearer_auth(&self.token).send().await.map(|r| r.status().is_success()).unwrap_or(false)
+    }
+}
+
+/// Client for the currently selected server (localhost, or the Cloudflare/
+/// Tailscale URL chosen in the sidebar). Every write path must go through
+/// this — previously all writes hardcoded 127.0.0.1, so switching servers
+/// changed only what you saw, not where actions went.
+fn current_client() -> Client {
+    let base = std::fs::read_to_string(ob_core::data_dir().join("selected-base.txt"))
+        .map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", DEFAULT_PORT));
+    Client { base, token: Client::load_token(), http: reqwest::Client::new() }
+}
+
+/// Write WAV bytes to a temp file and play via paplay/aplay if available.
+/// Returns a human status line for the UI.
+fn play_wav(bytes: &[u8], name: &str) -> String {
+    let path = std::env::temp_dir().join(name);
+    if std::fs::write(&path, bytes).is_err() { return "TTS failed to write audio file".into(); }
+    let played = std::process::Command::new("paplay").arg(&path).status().map(|s| s.success()).unwrap_or(false)
+        || std::process::Command::new("aplay").arg(&path).status().map(|s| s.success()).unwrap_or(false);
+    if played { "Playing ✓".to_string() } else { format!("Audio saved to {} (no player found: paplay/aplay)", path.display()) }
+}
+
+/// Copy text to the system clipboard via wl-copy / xclip / xsel (first found).
+fn copy_to_clipboard(text: &str) -> bool {
+    use std::io::Write as _;
+    for (bin, args) in [("wl-copy", vec![] as Vec<&str>), ("xclip", vec!["-selection", "clipboard"]), ("xsel", vec!["--clipboard", "--input"])] {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if let Ok(mut child) = cmd.spawn() {
+            let mut stdin = child.stdin.take().unwrap();
+            if stdin.write_all(text.as_bytes()).is_ok() && child.wait().map(|s| s.success()).unwrap_or(false) { return true; }
+        }
+    }
+    false
+}
+
+/// Render a pairing payload as a Slint Path (QR modules as 1x1 rects).
+/// Returns (commands, viewbox_w, viewbox_h); zeros when QR encode fails.
+fn qr_render(payload: &str) -> (String, i32, i32) {
+    let Ok(qr) = qrcode::QrCode::new(payload.as_bytes()) else { return (String::new(), 0, 0) };
+    let img = qr.render::<qrcode::render::unicode::Dense1x2>().quiet_zone(true).build();
+    let rows: Vec<&str> = img.lines().collect();
+    let w = rows.first().map(|r| r.chars().count()).unwrap_or(0) as i32;
+    let h = (rows.len() * 2) as i32;
+    let mut cmds = String::new();
+    for (y, row) in rows.iter().enumerate() {
+        for (x, ch) in row.chars().enumerate() {
+            let (top, bottom) = match ch { '█' => (true, true), '▀' => (true, false), '▄' => (false, true), _ => (false, false) };
+            if top { cmds.push_str(&format!("M{x},{}h1v1h-1Z", y * 2)); }
+            if bottom { cmds.push_str(&format!("M{x},{}h1v1h-1Z", y * 2 + 1)); }
+        }
+    }
+    (cmds, w, h)
 }
 
 async fn ensure_daemon() -> String {
@@ -579,8 +664,14 @@ async fn ensure_daemon() -> String {
 
 fn main() {
     let _ = tracing_subscriber::fmt().with_env_filter("info").try_init().map_err(|_| ());
+    // Single-instance guard (held for process lifetime).
+    let _gui_lock = match ob_core::instance_lock("gui") {
+        Some(f) => f,
+        None => { eprintln!("openbot-gui: another instance is already running"); return; }
+    };
     // NOTE: GUI uses slint + tokio runtime on a worker thread for HTTP.
     let ui = MainWindow::new().expect("main window");
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     if let Ok(sec) = std::env::var("OPENBOT_GUI_SECTION") {
         ui.set_page("settings".into());
         ui.set_settings_section(sec.into());
@@ -589,6 +680,12 @@ fn main() {
     notch.show().expect("notch show");
     let notch_state = Arc::new(std::sync::Mutex::new(NotchState::default()));
     notch.window().set_size(slint::PhysicalSize::new(268, 32));
+    {
+        let ui_w = ui.as_weak();
+        notch.on_notch_open_chat(move || {
+            if let Some(u) = ui_w.upgrade() { let _ = u.show(); u.set_page("chat".into()); }
+        });
+    }
     {
         let ns = notch_state.clone();
         notch.on_notch_hover(move |h| {
@@ -627,7 +724,9 @@ fn main() {
     }
     {
         let ui_w = ui.as_weak();
-        dock.on_add_clicked(move || { if let Some(u) = ui_w.upgrade() { let _ = u.show(); } });
+        dock.on_add_clicked(move || {
+            if let Some(u) = ui_w.upgrade() { let _ = u.show(); u.set_new_agent_open(true); }
+        });
     }
     {
         let ui_w = ui.as_weak();
@@ -642,22 +741,41 @@ fn main() {
     }
 
     // System tray: visible while GUI runs; closing the main window hides to
-    // tray (daemon keeps running in background — openbot parity).
-    let tray = AppTray::new().expect("tray icon");
-    {
+    // tray (daemon keeps running in background — openbot parity). If the
+    // tray backend is unavailable we degrade: close quits the GUI instead of
+    // stranding the user with hidden windows and no way back (previously
+    // AppTray::new().expect() panicked in exactly that situation).
+    let tray_opt = match AppTray::new() {
+        Ok(t) => Some(t),
+        Err(e) => { tracing::warn!("system tray unavailable ({e}); close will quit the GUI"); None }
+    };
+    let tray_ok = tray_opt.is_some();
+    if let Some(tray) = &tray_opt {
         let ui_w = ui.as_weak();
         let notch_w = notch.as_weak();
+        let dock_w = dock.as_weak();
         tray.on_show_window(move || {
             if let Some(ui) = ui_w.upgrade() { let _ = ui.show(); }
             if let Some(n) = notch_w.upgrade() { let _ = n.show(); }
+            if let Some(d) = dock_w.upgrade() { let _ = d.show(); }
         });
+        tray.on_quit_app(|| std::process::exit(0));
     }
-    tray.on_quit_app(|| std::process::exit(0));
     {
         let ui_w = ui.as_weak();
+        let notch_w = notch.as_weak();
+        let dock_w = dock.as_weak();
         ui.window().on_close_requested(move || {
-            if let Some(ui) = ui_w.upgrade() { let _ = ui.hide(); }
-            slint::CloseRequestResponse::HideWindow
+            if tray_ok {
+                // Hide ALL windows — leaving notch/dock floating with the main
+                // window gone was the old behaviour.
+                if let Some(ui) = ui_w.upgrade() { let _ = ui.hide(); }
+                if let Some(n) = notch_w.upgrade() { let _ = n.hide(); }
+                if let Some(d) = dock_w.upgrade() { let _ = d.hide(); }
+                slint::CloseRequestResponse::HideWindow
+            } else {
+                std::process::exit(0)
+            }
         });
     }
 
@@ -672,12 +790,34 @@ fn main() {
         let notch_wt = notch.as_weak();
         let dock_wt = dock.as_weak();
         let bot_c = bot.clone();
+        let mic_c = mic.clone();
         let ns_c = notch_state.clone();
         let ds_c = dock_state.clone();
         let timer = slint::Timer::default();
         timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(12), move || {
+            #[cfg(not(feature = "stt-live"))]
+            let _ = &mic_c;
             if let Some(ui) = ui_w.upgrade() {
-                bot_c.lock().unwrap().render(&ui);
+                let mut b = bot_c.lock().unwrap();
+                b.render(&ui);
+                // Dictation DotScope stepped at render rate (was poll rate).
+                let listening = ui.get_dict_listening();
+                let raw = if listening {
+                    #[cfg(feature = "stt-live")]
+                    { mic_c.lock().map(|m| m.level.max(0.02)).unwrap_or(0.0) }
+                    #[cfg(not(feature = "stt-live"))]
+                    { b.sim_phase += 0.01; 0.45 + 0.3 * (b.sim_phase * 0.7).sin().abs() as f32 }
+                } else { 0.0 };
+                let _ = b.scope.step(raw, 0.9);
+                if listening {
+                    let (u, a) = (b.scope.trace_path(460.0, 40.0, 6.0, 0.0), b.scope.trace_path(460.0, 40.0, 6.0, 1.0));
+                    drop(b);
+                    ui.set_scope_user_path(u.into());
+                    ui.set_scope_agent_path(a.into());
+                    ui.set_scope_grid_path(DotScope::grid_path(460.0, 40.0, 6.0).into());
+                } else {
+                    drop(b);
+                }
             }
             if let Some(notch) = notch_wt.upgrade() {
                 ns_c.lock().unwrap().step(&notch);
@@ -717,9 +857,10 @@ fn main() {
                 }
             }
             let mut selected: Option<String> = None;
-            let mut scope = DotScope::new();
             let mut listening = false;
             let mut tick = 0u64;
+            let mut last_msg_key = String::new();
+            let mut scroll_seq: i32 = 0;
             if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG start base={} toklen={}", client.base, client.token.len()); }
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(900)).await;
@@ -732,7 +873,9 @@ fn main() {
                     }
                 }
                 // agents (auto-create a default OpenCode agent on first run)
-                let mut agents_v = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                let agents_resp = client.get("/api/agents").await;
+                let daemon_ok = agents_resp.is_some();
+                let mut agents_v = agents_resp.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                 if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG tick={tick} agents={}", agents_v.len()); }
                 if agents_v.is_empty() {
                     let seeded = seeded_profile("agent-default", None, None);
@@ -744,6 +887,18 @@ fn main() {
                 }
                 if selected.is_none() {
                     selected = agents_v.first().and_then(|a| a.get("id")).and_then(|i| i.as_str()).map(|s| s.to_string());
+                }
+                // Honor UI/dock selection (selected-agent.txt) EVERY tick —
+                // previously `selected` was set once, so clicking another agent
+                // changed where sends went but not what was displayed.
+                let sel_file = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt"))
+                    .map(|s| s.trim().to_string()).unwrap_or_default();
+                if !sel_file.is_empty() && agents_v.iter().any(|a| a.get("id").and_then(|i| i.as_str()) == Some(sel_file.as_str())) {
+                    selected = Some(sel_file);
+                } else if let Some(cur) = &selected.clone() {
+                    if !agents_v.iter().any(|a| a.get("id").and_then(|i| i.as_str()) == Some(cur.as_str())) {
+                        selected = agents_v.first().and_then(|a| a.get("id")).and_then(|i| i.as_str()).map(|s| s.to_string());
+                    }
                 }
                 let sel = selected.clone().unwrap_or_default();
                 let sel_agent = agents_v.iter().find(|a| a.get("id").and_then(|i| i.as_str()) == Some(sel.as_str())).cloned();
@@ -775,27 +930,19 @@ fn main() {
                 let user_id_c = settings_v.get("user_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let domain_c = settings_v.get("tunnel_domain").and_then(|v| v.as_str()).unwrap_or("bot.yellod.dpdns.org").to_string();
 
-                // dictation scope animation step (simulated level until `audio` feature mic is wired:
-                // real mic path documented in BLOCKERS; level here is a gentle idle wave so the
-                // DotScope visual is exercisable without faking transcript text)
+                // Dictation scope paths are produced by the 80fps render timer
+                // (BotState.scope); the poll only supplies the live partial text.
+                // Without stt-live the level is a gentle simulated wave in the
+                // timer so the visual is exercisable (transcript text is never faked).
                 #[cfg(feature = "stt-live")]
-                let (raw, mic_partial) = {
-                    let m = mic_poll.lock().unwrap();
-                    (if listening { m.level.max(0.02) } else { 0.0 }, m.partial.clone())
-                };
+                let mic_partial = mic_poll.lock().map(|m| m.partial.clone()).unwrap_or_default();
                 #[cfg(not(feature = "stt-live"))]
-                let (raw, mic_partial) = (if listening { 0.45 + 0.3 * (tick as f64 * 0.7).sin().abs() as f32 } else { 0.0 }, String::new());
+                let mic_partial = String::new();
                 let _ = tick;
-                let _draw = scope.step(raw, 0.9);
-                let (su, sa) = if listening {
-                    (scope.trace_path(460.0, 40.0, 6.0, 0.0), scope.trace_path(460.0, 40.0, 6.0, 1.0))
-                } else { (String::new(), String::new()) };
 
                 let base_c = base.clone();
-                let swell_v = scope.envelope();
-                let grid_s = if listening { DotScope::grid_path(460.0, 40.0, 6.0) } else { String::new() };
                 // dock seats: one bot per agent (all bots, upstream AgentDock)
-                let mut seat_data: Vec<(String, String, String, String, String, String, String, slint::Color)> = Vec::new();
+                let mut seat_data: Vec<(String, String, String, String, String, String, String, slint::Color, String)> = Vec::new();
                 for a in agents_v.iter().take(8) {
                     let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let aname = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -804,20 +951,22 @@ fn main() {
                     let aexpr = a.get("avatar_expression").and_then(|v| v.as_str()).unwrap_or("neutre").to_string();
                     let amsgs = client.get(&format!("/api/agents/{aid}/messages")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                     let amood = derive_mood(&amsgs);
+                    let last_text = amsgs.last().map(|m| m.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string()).unwrap_or_default();
                     let (b, e1, e2, ec) = seat_bot_paths(&ashape, &aexpr, &acolor, Mood::from_str(amood), tick as f64 * 0.9);
-                    seat_data.push((aid, aname, acolor, amood.to_string(), b, e1, e2, ec));
+                    seat_data.push((aid, aname, acolor, amood.to_string(), b, e1, e2, ec, last_text));
                 }
-                let (panel_title, panel_text, panel_open_flag) = {
+                // Panel shows the OPEN seat's own latest message (previously only
+                // the selected agent's, leaving other seats' panels blank).
+                let (panel_title, panel_text, panel_open_flag, panel_oid) = {
                     let ds = dock_state_poll.lock().unwrap();
                     match &ds.open_id {
                         Some(oid) => {
-                            let idx = agents_v.iter().position(|a| a.get("id").and_then(|v| v.as_str()) == Some(oid.as_str())).unwrap_or(0);
-                            let a = &agents_v[idx];
-                            let nm = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let last_text = if oid.as_str() == sel.as_str() { messages_v.last().map(|m| m.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string()).unwrap_or_default() } else { String::new() };
-                            (nm, last_text, true)
+                            match seat_data.iter().find(|r| &r.0 == oid) {
+                                Some(r) => (r.1.clone(), r.8.clone(), true, oid.clone()),
+                                None => (String::new(), String::new(), true, oid.clone()),
+                            }
                         }
-                        None => (String::new(), String::new(), false),
+                        None => (String::new(), String::new(), false, String::new()),
                     }
                 };
                 {
@@ -837,6 +986,14 @@ fn main() {
                 }
                 let agents_rc = agents_v.clone(); let harnesses_rc = harnesses_v.clone(); let models_rc = models_v.clone();
                 let messages_rc = messages_v.clone(); let notch_rc = notch_v.clone(); let stt_rc = stt_v.clone(); let stt_models_rc = stt_models_v.clone(); let tts_engines_rc = tts_engines_v.clone(); let settings_rc = settings_v.clone();
+                let mood_by_id: std::collections::HashMap<String, String> = seat_data.iter().map(|r| (r.0.clone(), r.3.clone())).collect();
+                let sel_harness_c = harness_of.clone();
+                let sel_model_c = sel_agent.as_ref().and_then(|a| a.get("model")).and_then(|m| m.as_str()).unwrap_or("").to_string();
+                let status_fresh = now_ms() < STATUS_UNTIL.load(Ordering::SeqCst);
+                let msg_key = format!("{sel}:{}", messages_v.len());
+                let should_scroll = msg_key != last_msg_key;
+                if should_scroll { last_msg_key = msg_key; scroll_seq += 1; }
+                let scroll_seq_c = scroll_seq;
                 let ui_c = ui_w.clone(); let notch_c = notch_w.clone(); let bot_c = bot_poll.clone(); let notch_state_c = notch_state_poll.clone(); let dock_c = dock_w.clone();
                 if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG tick={tick} invoking ui"); }
                 let _ = slint::invoke_from_event_loop(move || {
@@ -848,7 +1005,8 @@ fn main() {
                             harness: a.get("harness").and_then(|v| v.as_str()).unwrap_or("").into(),
                             model: a.get("model").and_then(|v| v.as_str()).unwrap_or("").into(),
                             color: { let c = a.get("avatar_color").and_then(|v| v.as_str()).unwrap_or("#3b93f0"); let (r, g, b) = hex_rgb(c); slint::Color::from_rgb_u8(r, g, b) },
-                            mood: derive_mood(&messages_rc).into(),
+                            // per-agent mood (was: selected agent's mood on every row)
+                            mood: mood_by_id.get(a.get("id").and_then(|v| v.as_str()).unwrap_or("")).map(|s| s.as_str()).unwrap_or("idle").into(),
                         }).collect::<Vec<_>>())));
                         ui.set_harnesses(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter().map(|h| HarnessRow {
                             id: h.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
@@ -858,7 +1016,11 @@ fn main() {
                             latest: h.get("latest_version").and_then(|v| v.as_str()).unwrap_or("").into(),
                             update: h.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false),
                             source: h.get("source").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            active: h.get("id").and_then(|v| v.as_str()) == Some(sel_harness_c.as_str()),
+                            installable: h.get("installable").and_then(|v| v.as_bool()).unwrap_or(false),
                         }).collect::<Vec<_>>())));
+                        ui.set_harness_ids(slint::ModelRc::new(slint::VecModel::from(harnesses_rc.iter()
+                            .map(|h| slint::SharedString::from(h.get("id").and_then(|v| v.as_str()).unwrap_or(""))).collect::<Vec<_>>())));
                         ui.set_models(slint::ModelRc::new(slint::VecModel::from(models_rc.iter().map(|m| ModelRow {
                             id: m.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
                             harness: m.get("harness_id").and_then(|v| v.as_str()).unwrap_or("").into(),
@@ -872,6 +1034,10 @@ fn main() {
                             status: m.get("status").and_then(|v| v.as_str()).unwrap_or("").into(),
                         }).collect::<Vec<_>>())));
                         ui.set_selected_agent_id(sel.clone().into());
+                        ui.set_daemon_ok(daemon_ok);
+                        ui.set_selected_harness(sel_harness_c.clone().into());
+                        ui.set_selected_model(sel_model_c.clone().into());
+                        if should_scroll { ui.set_scroll_signal(scroll_seq_c); }
                         if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG invoke setting agents={} sel={} selname={}", agents_rc.len(), sel, sel_name); }
                         ui.set_selected_agent_name(sel_name.clone().into());
                         ui.set_bot_mood(if listening { "listening".into() } else { mood_name.to_string().into() });
@@ -882,14 +1048,16 @@ fn main() {
                         ui.set_cf_running(cf_running_c);
                         ui.set_user_id(user_id_c.clone().into());
                         ui.set_tunnel_domain(domain_c.clone().into());
+                        // Prefill network fields from daemon settings, but never
+                        // clobber what the user is typing (dirty flags).
+                        if !ui.get_network_user_dirty() { ui.set_network_user_text(user_id_c.clone().into()); }
+                        if !ui.get_network_domain_dirty() { ui.set_network_domain_text(domain_c.clone().into()); }
                         let stt_dl = stt_rc.get("downloaded").and_then(|v| v.as_bool()).unwrap_or(false);
-                        ui.set_status_line(format!("daemon {base_c} · STT model {} · agents {}", if stt_dl { "downloaded" } else { "downloading…" }, agents_rc.len()).into());
+                        if !status_fresh {
+                            ui.set_status_line(format!("daemon {base_c} · STT model {} · agents {}", if stt_dl { "downloaded" } else { "downloading…" }, agents_rc.len()).into());
+                        }
                         if std::env::var("POLL_DEBUG").is_ok() { eprintln!("POLLDBG invoke done sets"); }
                         ui.set_dict_listening(listening);
-                        ui.set_scope_user_path(su.clone().into());
-                        ui.set_scope_agent_path(sa.clone().into());
-                        ui.set_scope_grid_path(grid_s.into());
-                        ui.set_dict_swell(swell_v);
                         ui.set_dictation_partial(mic_partial.clone().into());
                         // notch: feed the spring state machine (timer owns geometry)
                         let ntitle = notch_rc.get("title").and_then(|v| v.as_str()).unwrap_or("OpenBot Alt").to_string();
@@ -899,6 +1067,7 @@ fn main() {
                         {
                             let mut ns = notch_state_c.lock().unwrap();
                             ns.mode = nmode.clone(); ns.title = ntitle.clone(); ns.subtitle = nsub.clone();
+                            ns.ear_mood = mood_name.to_string();
                         }
                         notch.set_bot_color(ui.get_bot_color());
                         notch.set_eye_color(ui.get_bot_eye_color());
@@ -911,15 +1080,19 @@ fn main() {
                         let mut b = bot_c.lock().unwrap();
                         b.shape = shape.clone(); b.expr_id = expr_id.clone(); b.color = color.clone();
                         b.mood = if listening { Mood::Listening } else { Mood::from_str(mood_name) };
-                        let _ = (su, sa);
                         {
                             let bot_style_s = settings_rc.get("bot_style").and_then(|v| v.as_str()).unwrap_or("classic").to_string();
                             ui.set_bot_style(bot_style_s.clone().into());
+                            // colour theme: daemon setting is the source of truth
+                            ui.set_theme_dark(settings_rc.get("theme").and_then(|v| v.as_str()).unwrap_or("dark") != "light");
                             ui.set_groq_key_set(settings_rc.get("groq_key_set").and_then(|v| v.as_bool()).unwrap_or(false));
                             let tts_eng = settings_rc.get("tts_engine").and_then(|v| v.as_str()).unwrap_or("kokoro").to_string();
                             let tts_voice = settings_rc.get("tts_voice").and_then(|v| v.as_str()).unwrap_or("").to_string();
                             ui.set_tts_engine_selected(tts_eng.clone().into());
                             ui.set_tts_voice_selected(tts_voice.clone().into());
+                            ui.set_tts_engine_downloaded(tts_engines_rc.iter()
+                                .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(tts_eng.as_str()))
+                                .and_then(|e| e.get("downloaded")).and_then(|v| v.as_bool()).unwrap_or(false));
                             if let Some(models) = stt_models_rc.get("models").and_then(|v| v.as_array()) {
                                 ui.set_stt_models(slint::ModelRc::new(slint::VecModel::from(models.iter().map(|m| SttModelRow {
                                     id: m.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
@@ -955,7 +1128,7 @@ fn main() {
                             label: label.clone().into(), url: url.clone().into(), active: *active, kind: kind.clone().into(),
                         }).collect::<Vec<_>>())));
                         if let Some(dock) = dock_c.upgrade() {
-                            dock.set_seats(slint::ModelRc::new(slint::VecModel::from(seat_data.iter().map(|(id, name, color, mood_s, b1, e1, e2, ec)| SeatRow {
+                            dock.set_seats(slint::ModelRc::new(slint::VecModel::from(seat_data.iter().map(|(id, name, color, mood_s, b1, e1, e2, ec, _last)| SeatRow {
                                 id: id.clone().into(), name: name.clone().into(),
                                 color: { let (r, g, bb) = hex_rgb(color); slint::Color::from_rgb_u8(r, g, bb) },
                                 mood: mood_s.clone().into(),
@@ -965,7 +1138,7 @@ fn main() {
                             dock.set_panel_open(panel_open_flag);
                             dock.set_panel_title(panel_title.clone().into());
                             dock.set_panel_text(panel_text.clone().into());
-                            if let Some(row) = seat_data.iter().find(|r| r.1 == panel_title) {
+                            if let Some(row) = seat_data.iter().find(|r| r.0 == panel_oid) {
                                 dock.set_panel_color({ let (r, g, bb) = hex_rgb(&row.2); slint::Color::from_rgb_u8(r, g, bb) });
                                 dock.set_panel_body_path(row.4.clone().into());
                                 dock.set_panel_eye1_path(row.5.clone().into());
@@ -985,7 +1158,25 @@ fn main() {
                     {
                         let mut m = mic_poll.lock().unwrap();
                         m.listening = cmd;
-                        if cmd && !m.thread_started { m.thread_started = true; drop(m); spawn_mic_thread(mic_poll.clone()); }
+                        if cmd && !m.thread_started {
+                            drop(m);
+                            // Only mark started on success — previously thread_started
+                            // was set before spawn, so one mic failure wedged
+                            // dictation for the whole session.
+                            let ok = spawn_mic_thread(mic_poll.clone());
+                            let mut m = mic_poll.lock().unwrap();
+                            m.thread_started = ok;
+                            if !ok {
+                                m.listening = false;
+                                drop(m);
+                                listening = false;
+                                STATUS_UNTIL.store(now_ms() + 6000, Ordering::SeqCst);
+                                let ui_e = ui_w.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(u) = ui_e.upgrade() { u.set_status_line("Microphone unavailable — check your audio input device".into()); }
+                                });
+                            }
+                        }
                         else if !cmd { m.partial.clear(); }
                     }
                 }
@@ -1012,7 +1203,7 @@ fn main() {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 if let Ok(rt) = rt {
                     rt.block_on(async move {
-                        let client = Client { base: format!("http://127.0.0.1:{}", DEFAULT_PORT), token: Client::load_token(), http: reqwest::Client::new() };
+                        let client = current_client();
                         let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).unwrap_or_default();
                         let sel = sel.trim();
                         let agents = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
@@ -1048,7 +1239,7 @@ fn main() {
                         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
                         if let Ok(rt) = rt {
                             rt.block_on(async move {
-                                let client = Client { base: format!("http://127.0.0.1:{}", DEFAULT_PORT), token: Client::load_token(), http: reqwest::Client::new() };
+                                let client = current_client();
                                 let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).unwrap_or_default();
                                 let agents = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                                 let target = agents.iter().find(|a| a.get("id").and_then(|i| i.as_str()) == Some(sel.trim()))
@@ -1065,20 +1256,33 @@ fn main() {
     });
     {
         let ui_w = ui.as_weak();
-        ui.on_pair_code_requested(move || {
+        ui.on_pair_code_requested(move |force| {
+            // Header button toggles the strip in Slint first; when toggling
+            // closed we must NOT mint a code (old bug: close also reopened).
+            let open_now = ui_w.upgrade().map(|u| u.get_pair_open()).unwrap_or(false);
+            if !force && !open_now { return; }
             let ui_c = ui_w.clone();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 if let Ok(rt) = rt {
                     rt.block_on(async {
-                        let client = Client { base: format!("http://127.0.0.1:{}", DEFAULT_PORT), token: String::new(), http: reqwest::Client::new() };
-                        if let Some(start) = client.post_raw("/api/pair/start", json!({})).await {
-                            if let Some(code) = start.get("code").and_then(|c| c.as_str()) {
-                                let code = code.to_string();
+                        let client = current_client();
+                        match client.post_raw("/api/pair/start", json!({})).await {
+                            Some(start) => {
+                                let code = start.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string();
+                                let payload = start.get("qr_payload").and_then(|c| c.as_str()).unwrap_or("").to_string();
+                                let (path, w, h) = qr_render(&payload);
                                 let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(u) = ui_c.upgrade() { u.set_pair_code(code.into()); u.set_pair_open(true); }
+                                    if let Some(u) = ui_c.upgrade() {
+                                        u.set_pair_code(code.into());
+                                        u.set_pair_qr_path(path.into());
+                                        u.set_pair_qr_w(w);
+                                        u.set_pair_qr_h(h);
+                                        u.set_pair_open(true);
+                                    }
                                 });
                             }
+                            None => flash_status(&ui_c, "Pairing request failed — daemon unreachable".into()),
                         }
                     });
                 }
@@ -1101,9 +1305,15 @@ fn main() {
             if let Some(u) = ui_w.upgrade() { u.set_page("settings".into()); u.set_settings_section("network".into()); }
         });
     }
-    ui.on_network_save(|user, domain| {
-        spawn_harness_action("/api/settings", Some(json!({"user_id": user.to_string(), "tunnel_domain": domain.to_string()})));
-    });
+    {
+        let ui_w = ui.as_weak();
+        ui.on_network_save(move |user, domain| {
+            // Fields now prefilled from settings; after save, clear dirty flags
+            // so the poll refreshes them with the persisted values.
+            if let Some(u) = ui_w.upgrade() { u.set_network_user_dirty(false); u.set_network_domain_dirty(false); }
+            spawn_action(&ui_w, "/api/settings", Some(json!({"user_id": user.to_string(), "tunnel_domain": domain.to_string()})), "Network settings");
+        });
+    }
     ui.on_tailscale_setup(|| {
         // Guided per-user setup: open Tailscale login in the browser; the
         // daemon picks up the connection automatically on the next poll
@@ -1119,17 +1329,26 @@ fn main() {
         let ui_w = ui.as_weak();
         ui.on_settings_section_set(move |s| { if let Some(u) = ui_w.upgrade() { u.set_settings_section(s); } });
     }
-    ui.on_stt_download(|id| { spawn_harness_action("/api/stt/model/download", Some(json!({"model": id.to_string()}))); });
-    ui.on_stt_select(|id| { spawn_harness_action("/api/settings", Some(json!({"stt_model": id.to_string()}))); });
-    ui.on_groq_save(|key| { spawn_harness_action("/api/settings", Some(json!({"groq_api_key": key.to_string()}))); });
-    ui.on_tts_download(|e| { spawn_harness_action("/api/tts/download", Some(json!({"engine": e.to_string()}))); });
-    ui.on_tts_select_engine(|e| { spawn_harness_action("/api/settings", Some(json!({"tts_engine": e.to_string(), "tts_voice": ""}))); });
-    ui.on_tts_select_voice(|v| { spawn_harness_action("/api/settings", Some(json!({"tts_voice": v.to_string()}))); });
+    {
+        let w1 = ui.as_weak(); ui.on_stt_download(move |id| { spawn_action(&w1, "/api/stt/model/download", Some(json!({"model": id.to_string()})), "STT model download"); });
+        let w2 = ui.as_weak(); ui.on_stt_select(move |id| { spawn_action(&w2, "/api/settings", Some(json!({"stt_model": id.to_string()})), "STT model selection"); });
+        let w3 = ui.as_weak(); ui.on_groq_save(move |key| {
+            let label = if key.trim().is_empty() { "Groq key cleared" } else { "Groq key saved" };
+            spawn_action(&w3, "/api/settings", Some(json!({"groq_api_key": key.to_string()})), label);
+        });
+        let w4 = ui.as_weak(); ui.on_tts_download(move |e| { spawn_action(&w4, "/api/tts/download", Some(json!({"engine": e.to_string()})), "TTS engine download"); });
+        let w5 = ui.as_weak(); ui.on_tts_select_engine(move |e| { spawn_action(&w5, "/api/settings", Some(json!({"tts_engine": e.to_string(), "tts_voice": ""})), "TTS engine selection"); });
+        let w6 = ui.as_weak(); ui.on_tts_select_voice(move |v| { spawn_action(&w6, "/api/settings", Some(json!({"tts_voice": v.to_string()})), "TTS voice selection"); });
+        let w7 = ui.as_weak(); ui.on_theme_set(move |t| {
+            if let Some(u) = w7.upgrade() { u.set_theme_dark(t.as_str() != "light"); }
+            spawn_action(&w7, "/api/settings", Some(json!({"theme": t.to_string()})), "Theme");
+        });
+    }
     {
         let ui_w = ui.as_weak();
         ui.on_bot_style_set(move |s| {
             if let Some(u) = ui_w.upgrade() { u.set_bot_style(s.clone()); }
-            spawn_harness_action("/api/settings", Some(json!({"bot_style": s.to_string()})));
+            spawn_action(&ui_w, "/api/settings", Some(json!({"bot_style": s.to_string()})), "Bot style");
         });
     }
     // appearance pickers → PUT selected agent
@@ -1138,7 +1357,7 @@ fn main() {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
             if let Ok(rt) = rt {
                 rt.block_on(async move {
-                    let client = Client { base: format!("http://127.0.0.1:{}", DEFAULT_PORT), token: Client::load_token(), http: reqwest::Client::new() };
+                    let client = current_client();
                     let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).unwrap_or_default();
                     let sel = sel.trim().to_string();
                     let agents = client.get("/api/agents").await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
@@ -1161,73 +1380,155 @@ fn main() {
     });
     let sp_expr = spawn_put.clone();
     ui.on_expr_set(move |e| { sp_expr("avatar_expression", e.to_string()); });
-    ui.on_avatar_hue_set(|_| {});
-    // TTS test: speak via daemon, play wav with paplay/aplay if present
+    let sp_model = spawn_put.clone();
+    ui.on_set_agent_model(move |m| { sp_model("model", m.to_string()); });
+    let sp_harness = spawn_put.clone();
+    ui.on_set_agent_harness(move |h| { sp_harness("harness", h.to_string()); });
+    // TTS test / per-message speak: voice passed directly (the old flow fired
+    // an async settings POST raced by a re-GET, so it usually spoke the
+    // PREVIOUS voice). Engine/voice fall back to the poll-synced UI props.
     {
         let ui_w = ui.as_weak();
-        ui.on_tts_test(move || {
+        let speak = |ui_w: slint::Weak<MainWindow>, voice_arg: String, text: String| {
+            let (engine, voice) = ui_w.upgrade().map(|u| {
+                let v = if voice_arg.is_empty() { u.get_tts_voice_selected().to_string() } else { voice_arg.clone() };
+                (u.get_tts_engine_selected().to_string(), v)
+            }).unwrap_or_else(|| ("kokoro".into(), String::new()));
             let ui_c = ui_w.clone();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 if let Ok(rt) = rt {
                     rt.block_on(async move {
-                        let client = Client { base: format!("http://127.0.0.1:{}", DEFAULT_PORT), token: Client::load_token(), http: reqwest::Client::new() };
-                        let settings = client.get("/api/settings").await.unwrap_or(json!({}));
-                        let engine = settings.get("tts_engine").and_then(|v| v.as_str()).unwrap_or("kokoro").to_string();
-                        let voice = settings.get("tts_voice").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let client = current_client();
                         let resp = client.post_raw_auth("/api/tts/speak", json!({
-                            "engine": engine, "voice": voice, "speed": 1.0,
-                            "text": "Hello, this is a voice test from OpenBot Alt."
+                            "engine": engine, "voice": voice, "speed": 1.0, "text": text
                         })).await;
                         let msg = match resp {
-                            Some(bytes) if bytes.len() > 44 => {
-                                let path = std::env::temp_dir().join("openbot-tts-test.wav");
-                                let _ = std::fs::write(&path, &bytes);
-                                let played = std::process::Command::new("paplay").arg(&path).status().map(|s| s.success()).unwrap_or(false)
-                                    || std::process::Command::new("aplay").arg(&path).status().map(|s| s.success()).unwrap_or(false);
-                                if played { "TTS test played ✓".to_string() } else { format!("TTS wav saved to {} (no player found)", path.display()) }
-                            }
-                            _ => "TTS test failed — engine/model not ready (see Settings → Text-to-speech)".to_string(),
+                            Some(bytes) if bytes.len() > 44 => play_wav(&bytes, "openbot-speak.wav"),
+                            _ => "TTS failed — engine/model not ready (see Settings → Text-to-speech)".to_string(),
                         };
-                let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(u) = ui_c.upgrade() { u.set_status_line(msg.into()); }
-                        });
+                        flash_status(&ui_c, msg);
+                    });
+                }
+            });
+        };
+        let speak_test = speak.clone();
+        ui.on_tts_test(move |voice| {
+            speak_test(ui_w.clone(), voice.to_string(), "Hello, this is a voice test from OpenBot Alt.".to_string());
+        });
+        let speak_msg = speak;
+        let ui_w2 = ui.as_weak();
+        ui.on_speak_message(move |text| {
+            speak_msg(ui_w2.clone(), String::new(), text.to_string());
+        });
+    }
+    // ----- message actions: copy / delete / retry -----
+    {
+        let ui_w = ui.as_weak();
+        ui.on_copy_message(move |text| {
+            let ui_c = ui_w.clone();
+            std::thread::spawn(move || {
+                let ok = copy_to_clipboard(&text);
+                flash_status(&ui_c, if ok { "Copied to clipboard".into() } else { "No clipboard tool found (install wl-clipboard or xclip)".into() });
+            });
+        });
+        let ui_w = ui.as_weak();
+        ui.on_delete_message(move |id| {
+            let ui_c = ui_w.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async move {
+                        let client = current_client();
+                        let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).map(|s| s.trim().to_string()).unwrap_or_default();
+                        let ok = client.delete(&format!("/api/agents/{sel}/messages/{id}")).await;
+                        flash_status(&ui_c, if ok { "Message deleted".into() } else { "Delete failed — daemon unreachable".into() });
+                    });
+                }
+            });
+        });
+        let ui_w = ui.as_weak();
+        ui.on_retry_message(move |id| {
+            let ui_c = ui_w.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async move {
+                        let client = current_client();
+                        let sel = std::fs::read_to_string(ob_core::data_dir().join("selected-agent.txt")).map(|s| s.trim().to_string()).unwrap_or_default();
+                        let ok = client.post(&format!("/api/agents/{sel}/messages/{id}/retry"), json!({})).await.is_some();
+                        flash_status(&ui_c, if ok { "Message re-queued".into() } else { "Retry failed — daemon unreachable".into() });
+                    });
+                }
+            });
+        });
+        // ----- agent delete -----
+        let ui_w = ui.as_weak();
+        ui.on_delete_agent(move |id| {
+            let ui_c = ui_w.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async move {
+                        let client = current_client();
+                        let ok = client.delete(&format!("/api/agents/{id}")).await;
+                        flash_status(&ui_c, if ok { "Agent deleted".into() } else { "Delete failed — daemon unreachable".into() });
                     });
                 }
             });
         });
     }
-    ui.on_refresh_models(|id| { spawn_harness_action(&format!("/api/harnesses/{}/models", id), None); });
-    ui.on_download_harness(|id| { spawn_harness_action(&format!("/api/harnesses/{id}/download"), Some(json!({}))); });
-    ui.on_check_harness(|id| { spawn_harness_action(&format!("/api/harnesses/{id}/check-update"), Some(json!({}))); });
-    ui.on_start_tunnel(|mode| { spawn_harness_action("/api/tunnels/cloudflare/start", Some(json!({"mode": mode.to_string()}))); });
-    ui.on_stop_tunnel(|| { spawn_harness_action("/api/tunnels/cloudflare/stop", Some(json!({}))); });
+    {
+        let w1 = ui.as_weak(); ui.on_refresh_models(move |id| { spawn_action(&w1, &format!("/api/harnesses/{}/models?refresh=1", id), None, "Live models"); });
+        let w2 = ui.as_weak(); ui.on_download_harness(move |id| { spawn_action(&w2, &format!("/api/harnesses/{id}/download"), Some(json!({})), "Harness download"); });
+        let w3 = ui.as_weak(); ui.on_check_harness(move |id| { spawn_action(&w3, &format!("/api/harnesses/{id}/check-update"), Some(json!({})), "Update check"); });
+        let w4 = ui.as_weak(); ui.on_start_tunnel(move |mode| { spawn_action(&w4, "/api/tunnels/cloudflare/start", Some(json!({"mode": mode.to_string()})), "Cloudflare tunnel"); });
+        let w5 = ui.as_weak(); ui.on_stop_tunnel(move || { spawn_action(&w5, "/api/tunnels/cloudflare/stop", Some(json!({})), "Cloudflare tunnel stop"); });
+    }
     {
         let ui_w = ui.as_weak();
         ui.on_switch_server(move |url| {
             let _ = std::fs::create_dir_all(ob_core::data_dir());
             let _ = std::fs::write(ob_core::data_dir().join("selected-base.txt"), url.as_str());
-            if let Some(u) = ui_w.upgrade() { u.set_status_line(format!("Switching to {url} …").into()); }
+            flash_status(&ui_w, format!("Switching to {url} …"));
         });
     }
     {
         let ui_w = ui.as_weak();
-        ui.on_rail_new_agent(move || {
+        ui.on_create_agent(move |name, harness, model, instructions| {
             let ui_c = ui_w.clone();
+            let name_s = name.to_string();
+            let harness_s = if harness.is_empty() { "opencode".to_string() } else { harness.to_string() };
+            let model_s = model.to_string();
+            let instr_s = instructions.to_string();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 if let Ok(rt) = rt {
                     rt.block_on(async move {
-                        let client = Client { base: format!("http://127.0.0.1:{}", DEFAULT_PORT), token: Client::load_token(), http: reqwest::Client::new() };
-                        let seeded = seeded_profile("agent-new", None, None);
-                        let a = json!({"id": "", "name": "Agent", "instructions": "", "harness": "opencode",
-                            "model": "", "reasoning_effort": "medium", "workspace": "", "avatar_seed": "agent-new",
+                        let client = current_client();
+                        let seed = format!("agent-{}-{}", name_s.to_lowercase().replace(' ', "-"), now_ms() / 1000);
+                        let seeded = seeded_profile(&seed, None, None);
+                        let a = json!({"id": "", "name": name_s, "instructions": instr_s, "harness": harness_s,
+                            "model": model_s, "reasoning_effort": "medium", "workspace": "", "avatar_seed": seed,
                             "avatar_hue": null, "avatar_color": seeded.color, "avatar_shape": seeded.shape,
                             "avatar_expression": seeded.expression, "created_at": 0, "archived": false});
-                        let _ = client.post("/api/agents", a).await;
-                let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(u) = ui_c.upgrade() { u.set_status_line("New agent created (OpenCode, default model)".into()); }
-                        });
+                        match client.post("/api/agents", a).await {
+                            Some(created) => {
+                                if let Some(id) = created.get("id").and_then(|v| v.as_str()) {
+                                    let _ = std::fs::create_dir_all(ob_core::data_dir());
+                                    let _ = std::fs::write(ob_core::data_dir().join("selected-agent.txt"), id);
+                                }
+                                let _ = slint::invoke_from_event_loop({
+                                    let ui_d = ui_c.clone();
+                                    move || { if let Some(u) = ui_d.upgrade() { u.set_new_agent_open(false); } }
+                                });
+                                flash_status(&ui_c, format!("Agent '{name_s}' created"));
+                            }
+                            None => flash_status(&ui_c, "Could not create agent — daemon unreachable".into()),
+                        }
                     });
                 }
             });
@@ -1271,15 +1572,23 @@ fn take_dictation_cmd() -> Option<bool> {
     Some(s.trim() == "on")
 }
 
-fn spawn_harness_action(path: &str, body: Option<Value>) {
+/// Fire-and-report daemon action: runs on a worker thread against the
+/// SELECTED server and flashes the outcome to the status line (previously
+/// results/errors were silently discarded, so buttons looked dead).
+fn spawn_action(ui_w: &slint::Weak<MainWindow>, path: &str, body: Option<Value>, label: &str) {
     let path = path.to_string();
+    let label = label.to_string();
+    let ui_c = ui_w.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
         if let Ok(rt) = rt {
             rt.block_on(async move {
-                let client = Client { base: format!("http://127.0.0.1:{}", DEFAULT_PORT), token: Client::load_token(), http: reqwest::Client::new() };
-                if path.contains("/models") { let _ = client.get(&path).await; }
-                else if let Some(b) = body { let _ = client.post(&path, b).await; }
+                let client = current_client();
+                let ok = if path.contains("/models") { client.get(&path).await.is_some() }
+                    else if let Some(b) = body { client.post(&path, b).await.is_some() }
+                    else { true };
+                let msg = if ok { format!("{label} ✓") } else { format!("{label} failed — daemon unreachable? ({})", client.base) };
+                flash_status(&ui_c, msg);
             });
         }
     });

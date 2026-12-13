@@ -40,6 +40,8 @@ impl PocketEngine {
             v.sort();
             return v.into_iter().next();
         }
+        // Voice ids are file stems — reject anything path-like.
+        if voice_id.contains('/') || voice_id.contains('\\') || voice_id.contains("..") { return None; }
         let p = wavs.join(format!("{voice_id}.wav"));
         if p.exists() { Some(p) } else { None }
     }
@@ -64,6 +66,9 @@ impl TtsEngine for PocketEngine {
         out
     }
     fn speak(&self, text: &str, voice_id: &str, _speed: f32) -> Result<Vec<u8>> {
+        // NOTE: sherpa-onnx pocket exposes no speed flag (checked --help:
+        // only vits/matcha/kitten length-scales) — speed is intentionally
+        // ignored for Pocket; long text is chunked instead.
         let Some(bin) = sherpa_bin() else {
             return Err(TtsError::ModelNotDownloaded("pocket sherpa runtime not provisioned (Download in Settings)".into()));
         };
@@ -73,6 +78,18 @@ impl TtsEngine for PocketEngine {
         let Some(reference) = self.reference_wav(voice_id) else {
             return Err(TtsError::VoiceNotFound(if voice_id.is_empty() { "(no reference wav)".into() } else { voice_id.into() }));
         };
+        let chunks = crate::split_text_chunks(text, 400);
+        if chunks.len() <= 1 {
+            return self.synth_once(&bin, &mdir, &reference, text);
+        }
+        let mut wavs = Vec::new();
+        for c in &chunks { wavs.push(self.synth_once(&bin, &mdir, &reference, c)?); }
+        Ok(crate::concat_wavs(&wavs, 24000))
+    }
+}
+
+impl PocketEngine {
+    fn synth_once(&self, bin: &std::path::Path, mdir: &std::path::Path, reference: &std::path::Path, text: &str) -> Result<Vec<u8>> {
         let tmp = std::env::temp_dir().join(format!("ob-pocket-{}-{}.wav",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
@@ -99,15 +116,16 @@ impl TtsEngine for PocketEngine {
                 cmd.env("PATH", format!("{};{}", lib.display(), cur));
             }
         }
-        let out = cmd.output()
-            .map_err(|e| TtsError::Other(anyhow::anyhow!("sherpa pocket spawn: {e}")))?;
+        let out = crate::run_with_timeout(&mut cmd, std::time::Duration::from_secs(180))
+            .map_err(|e| TtsError::Other(anyhow::anyhow!("sherpa pocket spawn/timeout: {e}")))?;
+        let wav = std::fs::read(&tmp);
+        let _ = std::fs::remove_file(&tmp); // always clean up, incl. failure paths
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(TtsError::Other(anyhow::anyhow!("sherpa pocket failed ({}): {}", out.status, stderr.lines().last().unwrap_or(""))));
+            let mut tail: Vec<&str> = stderr.lines().rev().take(3).collect();
+            tail.reverse();
+            return Err(TtsError::Other(anyhow::anyhow!("sherpa pocket failed ({}): {}", out.status, tail.join(" | "))));
         }
-        let wav = std::fs::read(&tmp)
-            .map_err(|e| TtsError::Other(anyhow::anyhow!("read pocket wav: {e}")))?;
-        let _ = std::fs::remove_file(&tmp);
-        Ok(wav)
+        wav.map_err(|e| TtsError::Other(anyhow::anyhow!("read pocket wav: {e}")))
     }
 }

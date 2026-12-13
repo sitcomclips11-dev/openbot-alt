@@ -34,19 +34,9 @@ fn bundle_cache() -> &'static Mutex<HashMap<PathBuf, std::sync::Arc<Bundle>>> {
 }
 
 #[cfg(feature = "onnx")]
-fn ort_env() -> &'static ort::environment::Environment {
-    static ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
-    ENV.get_or_init(|| {
-        ort::init()
-            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
-            .build()
-            .expect("ort env init")
-    })
-}
-
-#[cfg(feature = "onnx")]
 fn load_session(path: &std::path::Path) -> Result<ort::session::Session> {
-    ort::session::Session::builder(ort_env())
+    // Shared env from ob-stt: ORT permits ONE Environment per process.
+    ort::session::Session::builder(ob_stt::shared_ort_env())
         .map_err(|e| TtsError::Other(anyhow::anyhow!("ort builder: {e}")))?
         .with_intra_threads(4)
         .map_err(|e| TtsError::Other(anyhow::anyhow!("ort threads: {e}")))?

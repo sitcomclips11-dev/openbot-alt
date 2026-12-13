@@ -18,8 +18,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.sqrt
 
@@ -32,7 +36,12 @@ import kotlin.math.sqrt
 class AlwaysOnSttService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var captureJob: Job? = null
+    private var transcribeJob: Job? = null
     private lateinit var engine: CohereSttEngine
+    // Segments are transcribed on a separate consumer coroutine: running
+    // inference inline froze capture for seconds per segment (dropped audio).
+    private val segmentChannel = Channel<FloatArray>(Channel.BUFFERED)
+    @Volatile private var recorder: AudioRecord? = null
 
     companion object {
         const val ACTION_START = "com.openbotalt.stt.START"
@@ -51,7 +60,9 @@ class AlwaysOnSttService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
         }
         fun stop(ctx: Context) {
-            ctx.startService(Intent(ctx, AlwaysOnSttService::class.java).setAction(ACTION_STOP))
+            // stopService (not startService with ACTION_STOP): the latter throws
+            // from background contexts on API 12+ and was never reliable.
+            ctx.stopService(Intent(ctx, AlwaysOnSttService::class.java))
         }
 
         private fun createRecord(): AudioRecord? {
@@ -81,6 +92,12 @@ class AlwaysOnSttService : Service() {
         startForegroundCompat()
         if (captureJob?.isActive != true) {
             engine = CohereSttEngine(CohereModelFiles.modelDir(applicationContext))
+            transcribeJob = scope.launch {
+                for (samples in segmentChannel) {
+                    transcribeSegment(samples)
+                    ensureActive()
+                }
+            }
             captureJob = scope.launch { captureLoop() }
         }
         listening.value = true
@@ -108,13 +125,14 @@ class AlwaysOnSttService : Service() {
     private suspend fun captureLoop() {
         val rec = createRecord()
         if (rec == null) { error.value = "microphone unavailable"; stopSelf(); return }
+        recorder = rec
         val segmenter = SpeechSegmenter()
         val srcRate = rec.sampleRate
         val chunk = ShortArray(1024)
-        val bytes = ByteArray(1024 * 2)
         rec.startRecording()
         try {
-            while (true) {
+            while (currentCoroutineContext().isActive) {
+                currentCoroutineContext().ensureActive()
                 val n = rec.read(chunk, 0, chunk.size)
                 if (n <= 0) continue
                 var f32 = FloatArray(n) { chunk[it] / 32768f }
@@ -125,13 +143,16 @@ class AlwaysOnSttService : Service() {
                 level.value = segmenter.rmsToLevel(rms)
                 for (ev in segmenter.pushPcm(f32)) {
                     if (ev is VadEvent.Level) level.value = ev.level
-                    if (ev is VadEvent.Segment) transcribeSegment(ev.samples)
+                    // Hand off to the transcription consumer (never block capture).
+                    if (ev is VadEvent.Segment) segmentChannel.trySend(ev.samples)
                 }
             }
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
             error.value = t.message
         } finally {
             listening.value = false
+            recorder = null
             runCatching { rec.stop() }; runCatching { rec.release() }
         }
     }
@@ -165,8 +186,14 @@ class AlwaysOnSttService : Service() {
     }
 
     override fun onDestroy() {
+        // Stop the recorder first: a blocking read() otherwise keeps the mic
+        // hot after the service is destroyed (cancel alone can't interrupt it).
+        runCatching { recorder?.stop() }
         captureJob?.cancel()
+        transcribeJob?.cancel()
+        segmentChannel.close()
         scope.cancel()
+        if (::engine.isInitialized) runCatching { engine.close() }
         listening.value = false
         super.onDestroy()
     }

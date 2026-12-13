@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -73,16 +74,36 @@ import com.openbotalt.stt.ModelDownloadState
 import com.openbotalt.stt.ModelDownloader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import android.content.Context
+import android.media.MediaPlayer
+import java.io.File
+
+/** Play WAV bytes (daemon TTS) via MediaPlayer; errors go to [onError]. */
+private fun playWavBytes(ctx: Context, bytes: ByteArray, onError: (String) -> Unit) {
+    try {
+        val f = File(ctx.cacheDir, "openbot-speak.wav")
+        f.writeBytes(bytes)
+        val mp = MediaPlayer()
+        mp.setDataSource(f.absolutePath)
+        mp.prepare()
+        mp.setOnCompletionListener { it.release() }
+        mp.setOnErrorListener { p, _, _ -> runCatching { p.release() }; onError("audio playback failed"); true }
+        mp.start()
+    } catch (t: Throwable) {
+        onError(t.message ?: "playback failed")
+    }
+}
 
 @Composable
 fun PairScreen(
     initialUrl: String,
+    initialCode: String = "",
     onPaired: (token: String, url: String) -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf(initialUrl) }
-    var code by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf(initialCode) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
@@ -116,6 +137,12 @@ fun PairScreen(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (initialCode.isNotBlank()) {
+            Text(
+                "Opened from a desktop pairing link — check the server URL and code below, then tap Connect to pair this device.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+            )
+        }
         OutlinedTextField(url, { url = it }, label = { Text("Server URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(code, { code = it }, label = { Text("Pairing code") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         Button(onClick = { connect(url, code) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
@@ -182,18 +209,29 @@ fun AgentsScreen(
     client: ApiClient,
     onOpenAgent: (Agent) -> Unit,
     onConfigureStt: () -> Unit,
+    onDisconnect: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     var agents by remember { mutableStateOf<List<Agent>>(emptyList()) }
     var harnesses by remember { mutableStateOf<List<HarnessInfo>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
-    var alwaysOn by remember { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var newModel by remember { mutableStateOf("") }
     var newHarness by remember { mutableStateOf("opencode") }
     val scope = rememberCoroutineScope()
+    // Switch reflects the SERVICE's real state (was local remember state that
+    // showed ON even when permission was denied / service never started).
+    val serviceListening by AlwaysOnSttService.listening.collectAsState()
+    val serviceError by AlwaysOnSttService.error.collectAsState()
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) AlwaysOnSttService.start(ctx)
+        if (granted) {
+            AlwaysOnSttService.start(ctx)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     LaunchedEffect(client) {
@@ -216,13 +254,19 @@ fun AgentsScreen(
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Always-on local STT (clean mode)", Modifier.weight(1f))
-                Switch(alwaysOn, { v ->
-                    alwaysOn = v
+                Switch(serviceListening, { v ->
                     if (v) {
                         permLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         ModelDownloader.enqueueAutoDownload(ctx)
                     } else AlwaysOnSttService.stop(ctx)
                 })
+            }
+            serviceError?.let {
+                Text("Dictation service: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Connected to ${client.baseUrl}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                TextButton(onClick = { AlwaysOnSttService.stop(ctx); onDisconnect() }) { Text("Unpair") }
             }
             val dlProgress = ModelDownloadState.progress.collectAsState().value
             val dlDone = ModelDownloadState.done.collectAsState().value
@@ -254,12 +298,22 @@ fun AgentsScreen(
                                 Text(a.name, fontWeight = FontWeight.SemiBold)
                                 Text("${a.harness} · ${a.model}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            Spacer(Modifier.weight(1f))
+                            var paused by remember(a.id) { mutableStateOf(false) }
+                            TextButton(onClick = {
+                                paused = !paused
+                                scope.launch { client.pauseAgent(a.id, paused).onFailure { error = it.message } }
+                            }) { Text(if (paused) "Resume" else "Pause", style = MaterialTheme.typography.labelMedium) }
+                            TextButton(onClick = {
+                                scope.launch { client.stopAgent(a.id).onFailure { error = it.message } }
+                            }) { Text("Stop", style = MaterialTheme.typography.labelMedium) }
                         }
                     }
                 }
             }
             if (showCreate) {
                 OutlinedTextField(newName, { newName = it }, label = { Text("Agent name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(newModel, { newModel = it }, label = { Text("Model (blank = harness default)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     harnesses.filter { it.installed }.take(6).forEach { h ->
                         OutlinedButton(onClick = { newHarness = h.id }) { Text(h.id) }
@@ -270,7 +324,7 @@ fun AgentsScreen(
                     scope.launch {
                         val seeded = seededProfile("agent-${newName.hashCode()}")
                         val created = client.createAgent(
-                            Agent(name = newName.ifBlank { "Buddy" }, harness = newHarness, avatarSeed = "agent-${newName.hashCode()}",
+                            Agent(name = newName.ifBlank { "Buddy" }, harness = newHarness, model = newModel.trim(), avatarSeed = "agent-${newName.hashCode()}",
                                 avatarColor = seeded.colorHex, avatarShape = seeded.shape, avatarExpression = seeded.expression)
                         )
                         created.onSuccess { showCreate = false; onOpenAgent(it) }.onFailure { error = it.message }
@@ -299,8 +353,16 @@ fun ChatScreen(
     var heldText by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val level by AlwaysOnSttService.level.collectAsState()
+    val serviceError by AlwaysOnSttService.error.collectAsState()
+    var pendingHold by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) AlwaysOnSttService.start(ctx)
+        if (granted) {
+            AlwaysOnSttService.start(ctx)
+            if (pendingHold) { pendingHold = false; dictMode = DictationMode.HOLDING; heldText = "" }
+        } else {
+            pendingHold = false
+            error = "Microphone permission denied — dictation unavailable"
+        }
     }
 
     LaunchedEffect(agent.id) {
@@ -367,9 +429,23 @@ fun ChatScreen(
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(m.text)
+                                if (!isUser) {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            client.speak(m.text)
+                                                .onSuccess { bytes -> playWavBytes(ctx, bytes) { msg -> error = msg } }
+                                                .onFailure { error = "TTS: ${it.message}" }
+                                        }
+                                    }) { Text("Listen", style = MaterialTheme.typography.labelMedium) }
+                                }
                             }
                         }
                     }
+                }
+            }
+            serviceError?.let {
+                if (dictMode != DictationMode.IDLE) {
+                    Text("Dictation service: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
                 }
             }
             if (dictMode != DictationMode.IDLE) {
@@ -384,6 +460,9 @@ fun ChatScreen(
                     onSend = {
                         val text = (draft + " " + heldText).trim()
                         dictMode = DictationMode.IDLE; heldText = ""
+                        // Sending ends dictation: stop the service so the mic
+                        // doesn't stay hot in IDLE dropping transcripts.
+                        AlwaysOnSttService.stop(ctx)
                         if (text.isNotBlank()) scope.launch { client.send(agent.id, text).onFailure { error = it.message }; draft = "" }
                     },
                 )
@@ -398,20 +477,27 @@ fun ChatScreen(
                 MicHoldButton(
                     mode = dictMode, rawLevel = level,
                     onPressBegin = {
-                        permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        dictMode = DictationMode.HOLDING; heldText = ""
-                        AlwaysOnSttService.start(ctx)
+                        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            AlwaysOnSttService.start(ctx)
+                            dictMode = DictationMode.HOLDING; heldText = ""
+                        } else {
+                            // Permission first: starting the mic FGS before the grant
+                            // throws/starts dead on API 31+. The launcher callback
+                            // begins the hold once granted.
+                            pendingHold = true
+                            permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     },
                     onPressEnd = { lock, cancel, tap ->
                         when {
                             cancel -> { dictMode = DictationMode.IDLE; heldText = ""; AlwaysOnSttService.stop(ctx) }
                             lock || tap -> dictMode = DictationMode.LOCKED // tap-to-lock: transcripts stream to draft
                             else -> {
-                                // release: stop-and-send held text
+                                // release: stop-and-send held text; service stops either way
                                 val text = heldText.trim()
                                 dictMode = DictationMode.IDLE; heldText = ""
+                                AlwaysOnSttService.stop(ctx)
                                 if (text.isNotBlank()) scope.launch { client.send(agent.id, text).onFailure { error = it.message } }
-                                else AlwaysOnSttService.stop(ctx)
                             }
                         }
                     },

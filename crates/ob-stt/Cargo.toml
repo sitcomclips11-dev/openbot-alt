@@ -23,8 +23,9 @@ default = []
 # workspace builds/tests anywhere; enable on x86_64 Linux/Windows targets.
 onnx = ["dep:ort"]
 # GPU execution providers for the 2B model (ORT falls back to CPU when absent at runtime).
-cuda = ["ort/cuda"]
-directml = ["ort/directml"]
+# These imply `onnx` — enabling cuda alone must not leave the engine code cfg'd out.
+cuda = ["onnx", "ort/cuda"]
+directml = ["onnx", "ort/directml"]
 # Microphone capture (cpal) for always-on desktop listening.
 audio = ["dep:cpal"]
 

@@ -19,10 +19,13 @@ tar = "0.4"
 bzip2 = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 futures-util = "0.3"
+# Shared process-wide ORT environment lives in ob-stt (ort allows only one
+# Environment per process; two builders abort the daemon).
+ob-stt = { path = "../ob-stt", default-features = false }
 
 [features]
 default = []
-onnx = ["dep:ort"]
+onnx = ["dep:ort", "ob-stt/onnx"]
 
 [dependencies.ort]
 version = "=2.0.0-rc.15"

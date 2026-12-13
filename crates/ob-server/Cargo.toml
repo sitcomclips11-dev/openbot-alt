@@ -9,6 +9,12 @@ description = "openbotd: headless Rust daemon (axum HTTP+WS), tray/background mo
 name = "openbotd"
 path = "src/main.rs"
 
+[features]
+# The daemon must ship WITH onnx speech by default — previously a plain
+# `cargo build --release` produced a daemon whose STT/Supertonic silently
+# returned EngineUnavailable while Kokoro/Pocket (sherpa subprocess) worked.
+default = ["ob-stt/onnx", "ob-tts/onnx"]
+
 [dependencies]
 ob-core = { path = "../ob-core" }
 ob-stt = { path = "../ob-stt" }

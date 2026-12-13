@@ -14,7 +14,9 @@ pub mod mel;
 pub mod vad;
 
 pub use engine::{CohereEngine, Transcriber, Transcript, Word};
-pub use vad::{AlwaysOnCleanMode, EnergyVad, LevelMeter, SpeechSegmenter, VadConfig};
+#[cfg(feature = "onnx")]
+pub use engine::shared_ort_env;
+pub use vad::{AlwaysOnCleanMode, EnergyVad, LevelMeter, SpeechSegmenter, VadConfig, VadEvent};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SttError {

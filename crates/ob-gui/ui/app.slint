@@ -1,7 +1,7 @@
 // OpenBot Alt — Slint desktop UI (v2, animation-spec-faithful).
 // Sidebar agents/providers/live-models · conversation · Bloub bot header ·
 // dictation composer (opencode-android DotScope + hold circle) · notch window.
-import { ScrollView, LineEdit } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
 import { Icon } from "icons.slint";
 import { Theme } from "theme.slint";
 
@@ -58,7 +58,7 @@ export component BloubBot {
 }
 
 export struct AgentRow { id: string, name: string, harness: string, model: string, color: color, mood: string }
-export struct HarnessRow { id: string, name: string, installed: bool, version: string, latest: string, update: bool, source: string }
+export struct HarnessRow { id: string, name: string, installed: bool, version: string, latest: string, update: bool, source: string, active: bool, installable: bool }
 export struct ModelRow { id: string, harness: string, source: string, is-free: bool }
 export struct ChatRow { id: string, role: string, text: string, status: string }
 export struct ServerRow { label: string, url: string, active: bool, kind: string }
@@ -68,17 +68,22 @@ export struct VoiceRow { id: string, name: string, lang-gender: string }
 
 // ---------- shared controls (theme-bound) ----------
 // Square icon-only button with hover fill. Children = one Icon.
+// Disabled state (thekvm pattern): dimmed, hover/click inert.
 component IconButton inherits Rectangle {
     in property <length> box: 32px;
     in property <color> box-bg: transparent;
     in property <color> box-hover: Theme.bg-hover;
     in property <bool> box-active: false;
+    in property <bool> enabled: true;
     callback clicked();
     width: root.box; height: root.box;
     border-radius: Theme.r-sm;
-    background: root.box-active ? Theme.bg-active : (touch.has-hover ? root.box-hover : root.box-bg);
+    opacity: root.enabled ? 1.0 : 0.4;
+    background: root.box-active ? Theme.bg-active : (root.enabled && touch.has-hover ? root.box-hover : root.box-bg);
+    border-color: root.enabled && touch.has-hover && !root.box-active ? Theme.border-strong : transparent;
+    border-width: 1px;
     HorizontalLayout { alignment: center; @children }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
 }
 
 // Small status pill: dot + label.
@@ -116,15 +121,17 @@ component ActionButton inherits Rectangle {
     in property <string> icon-name: "";
     in property <bool> primary: false;
     in property <bool> danger: false;
+    in property <bool> enabled: true;
     in property <length> btn-h: 34px;
     callback clicked();
     height: root.btn-h;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: Theme.r-sm;
-    background: root.primary ? (touch.has-hover ? Theme.accent : Theme.accent-strong)
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.primary ? (root.enabled && touch.has-hover ? Theme.accent : Theme.accent-strong)
         : root.danger ? #e5484d26
-        : (touch.has-hover ? Theme.bg-hover : Theme.bg-card);
+        : (root.enabled && touch.has-hover ? Theme.bg-hover : Theme.bg-card);
     border-color: root.primary ? transparent : Theme.border-subtle;
     border-width: root.primary ? 0px : 1px;
     HorizontalLayout {
@@ -132,14 +139,17 @@ component ActionButton inherits Rectangle {
         if root.icon-name != "": VerticalLayout { alignment: center; Icon { name: root.icon-name; size: 16px; tint: root.primary ? #ffffff : (root.danger ? Theme.danger : Theme.text-secondary); } }
         Text { text: root.label; color: root.primary ? #ffffff : (root.danger ? Theme.danger : Theme.text-secondary); font-size: 13px; font-weight: 600; vertical-alignment: center; }
     }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { if (root.enabled) { root.clicked(); } } }
 }
 
 export component MainWindow inherits Window {
     title: "OpenBot Alt";
     preferred-width: 1320px;
     preferred-height: 820px;
-    background: #101014;
+    background: Theme.bg-app;
+    // Rust/settings-driven theme switch forwarded into the Theme global palette.
+    in-out property <bool> theme-dark: true;
+    changed theme-dark => { Theme.dark = root.theme-dark; }
 
     in property <[AgentRow]> agents;
     in property <[HarnessRow]> harnesses;
@@ -172,18 +182,30 @@ export component MainWindow inherits Window {
     in property <string> scope-grid-path;
     in property <string> dictation-partial;
     in property <bool> dict-listening;
-    in property <float> dict-swell: 0.0;
+    in-out property <bool> dict-dot-on: true;
     in property <string> tunnel-url;
     in property <string> cf-url;
     in property <string> ts-url;
     in property <bool> ts-connected: false;
     in property <bool> cf-running: false;
+    in property <bool> daemon-ok: false;
     in property <string> user-id;
     in property <string> tunnel-domain;
+    in-out property <string> network-user-text: "";
+    in-out property <string> network-domain-text: "";
+    in-out property <bool> network-user-dirty: false;
+    in-out property <bool> network-domain-dirty: false;
+    in property <string> selected-harness: "";
+    in property <string> selected-model: "";
+    in property <[string]> harness-ids;
+    in-out property <bool> new-agent-open: false;
+    in property <string> app-version: "";
     in-out property <bool> sidebar-open: true;
     in-out property <bool> pair-open: false;
     in property <string> pair-code;
-    in property <string> pair-qr;
+    in property <string> pair-qr-path: "";
+    in property <int> pair-qr-w: 0;
+    in property <int> pair-qr-h: 0;
     in property <[ServerRow]> servers;
     in property <string> page: "chat";
     in property <string> settings-section: "appearance";
@@ -191,6 +213,7 @@ export component MainWindow inherits Window {
     in property <bool> groq-key-set;
     in property <[TtsRow]> tts-engines;
     in property <string> tts-engine-selected;
+    in property <bool> tts-engine-downloaded: false;
     in property <string> tts-voice-selected;
     in property <[VoiceRow]> tts-voices;
     in property <string> bot-style: "classic";
@@ -208,10 +231,18 @@ export component MainWindow inherits Window {
     callback stop-dictation(bool); // true=send
     callback start-tunnel(string);
     callback stop-tunnel();
-    callback pair-code-requested();
+    callback pair-code-requested(bool); // force=true: always mint (New code button)
     callback bot-clicked();
     callback switch-server(string);
-    callback rail-new-agent();
+    callback create-agent(string, string, string, string); // name, harness, model, instructions
+    callback delete-agent(string);
+    callback delete-message(string);
+    callback retry-message(string);
+    callback speak-message(string);
+    callback copy-message(string);
+    callback set-agent-model(string);
+    callback set-agent-harness(string);
+    callback theme-set(string);
     callback open-settings();
     callback close-settings();
     callback settings-section-set(string);
@@ -221,7 +252,7 @@ export component MainWindow inherits Window {
     callback tts-download(string);
     callback tts-select-engine(string);
     callback tts-select-voice(string);
-    callback tts-test();
+    callback tts-test(string); // voice id; "" = currently selected voice
     callback bot-style-set(string);
     callback open-network();
     callback tailscale-setup();
@@ -229,7 +260,9 @@ export component MainWindow inherits Window {
     callback shape-set(string);
     callback color-set(color);
     callback expr-set(string);
-    callback avatar-hue-set(int);
+    // Rust bumps this when the conversation grows; the ScrollView's local
+    // changed-handler scrolls the newest message into view.
+    in property <int> scroll-signal: 0;
 
     HorizontalLayout {
         // ---------- icon rail (far-left, upstream parity) ----------
@@ -246,11 +279,11 @@ export component MainWindow inherits Window {
                     Icon { name: "smart_toy"; size: 24px; tint: #ffffff; vertical-stretch: 0; }
                     clicked => { root.close-settings(); }
                 }
-                // new agent
+                // new agent (opens the create-agent dialog)
                 IconButton {
-                    box: 40px; box-active: false;
+                    box: 40px; box-active: root.new-agent-open;
                     Icon { name: "add"; size: 22px; tint: Theme.text-secondary; vertical-stretch: 0; }
-                    clicked => { root.rail-new-agent(); }
+                    clicked => { root.new-agent-open = true; }
                 }
                 // chat (main page)
                 IconButton {
@@ -297,7 +330,7 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     Text { text: "OpenBot Alt"; font-size: 16px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
                     Rectangle { width: 0px; horizontal-stretch: 1; }
-                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.success; vertical-stretch: 0; }
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.daemon-ok ? Theme.success : Theme.danger; vertical-stretch: 0; }
                 }
                 Text { text: root.status-line; font-size: 11px; color: Theme.text-muted; wrap: word-wrap; max-height: 28px; }
                 // ----- agents -----
@@ -322,7 +355,13 @@ export component MainWindow inherits Window {
                                 width: 3px; height: 30px; border-radius: 2px; background: Theme.accent;
                                 x: 0px; y: 11px;
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.agent-selected(a.id); } }
+                            agent-touch := TouchArea { mouse-cursor: pointer; clicked => { root.agent-selected(a.id); } }
+                            if agent-touch.has-hover: IconButton {
+                                x: parent.width - 40px; y: 10px;
+                                box: 32px;
+                                Icon { name: "delete"; size: 17px; tint: Theme.danger; vertical-stretch: 0; }
+                                clicked => { root.delete-agent(a.id); }
+                            }
                             HorizontalLayout {
                                 padding: 8px; spacing: 10px;
                                 // avatar disc + mood dot
@@ -356,7 +395,7 @@ export component MainWindow inherits Window {
                         Icon { name: "add"; size: 16px; tint: Theme.link; vertical-stretch: 0; }
                         Text { text: "New agent"; color: Theme.text-secondary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                     }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.rail-new-agent(); } }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.new-agent-open = true; } }
                 }
                 // ----- providers / harnesses -----
                 SectionLabel { icon-name: "dns"; label: "PROVIDERS"; }
@@ -366,24 +405,27 @@ export component MainWindow inherits Window {
                         spacing: 2px; alignment: start;
                         for h in root.harnesses: Rectangle {
                             height: 34px; border-radius: Theme.r-sm;
+                            background: h.active ? Theme.bg-hover : transparent;
+                            TouchArea { mouse-cursor: pointer; clicked => { root.set-agent-harness(h.id); } }
                             HorizontalLayout {
                                 padding-left: 8px; padding-right: 4px; spacing: 6px;
                                 Rectangle { width: 8px; height: 8px; border-radius: 4px; background: h.installed ? Theme.success : Theme.text-faint; vertical-stretch: 0; }
-                                Text { text: h.name; color: Theme.text-secondary; font-size: 12px; width: 92px; vertical-alignment: center; overflow: elide; }
+                                Text { text: h.name; color: h.active ? Theme.text-primary : Theme.text-secondary; font-size: 12px; font-weight: h.active ? 700 : 400; width: 92px; vertical-alignment: center; overflow: elide; }
                                 Text { text: h.installed ? h.version : "not installed"; color: Theme.text-faint; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                                 if h.update: HorizontalLayout {
                                     spacing: 2px;
                                     Icon { name: "update"; size: 13px; tint: Theme.warning; vertical-stretch: 0; }
                                     Text { text: h.latest; color: Theme.warning; font-size: 10px; font-weight: 700; vertical-alignment: center; }
                                 }
+                                if h.active: Icon { name: "check_circle"; size: 15px; tint: Theme.accent; vertical-stretch: 0; }
                                 IconButton {
                                     box: 26px;
                                     Icon { name: "list"; size: 15px; tint: Theme.link; vertical-stretch: 0; }
                                     clicked => { root.refresh-models(h.id); }
                                 }
                                 IconButton {
-                                    box: 26px;
-                                    Icon { name: "download"; size: 15px; tint: Theme.text-secondary; vertical-stretch: 0; }
+                                    box: 26px; enabled: h.installable;
+                                    Icon { name: "download"; size: 15px; tint: h.update ? Theme.warning : Theme.text-secondary; vertical-stretch: 0; }
                                     clicked => { root.download-harness(h.id); }
                                 }
                                 IconButton {
@@ -443,11 +485,17 @@ export component MainWindow inherits Window {
                     min-height: 66px;
                     VerticalLayout {
                         spacing: 1px; alignment: start;
-                        for m in root.models: HorizontalLayout {
-                            height: 23px; spacing: 6px;
-                            Icon { name: "bolt"; size: 13px; tint: Theme.warning; vertical-stretch: 0; }
-                            Text { text: m.id; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                            if m.is-free: Text { text: "free"; color: Theme.success; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                        for m in root.models: Rectangle {
+                            height: 23px; border-radius: 6px;
+                            background: root.selected-model == m.id ? Theme.bg-hover : transparent;
+                            HorizontalLayout {
+                                padding-left: 4px; padding-right: 4px; spacing: 6px;
+                                Icon { name: "bolt"; size: 13px; tint: Theme.warning; vertical-stretch: 0; }
+                                Text { text: m.id; color: root.selected-model == m.id ? Theme.text-primary : Theme.text-secondary; font-size: 11px; font-weight: root.selected-model == m.id ? 700 : 400; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                if root.selected-model == m.id: Icon { name: "check_circle"; size: 13px; tint: Theme.accent; vertical-stretch: 0; }
+                                if m.is-free: Text { text: "free"; color: Theme.success; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.set-agent-model(m.id); } }
                         }
                         if root.models.length == 0: Text { text: "No live models yet — pick a provider's list icon."; color: Theme.text-faint; font-size: 11px; wrap: word-wrap; }
                     }
@@ -508,19 +556,30 @@ export component MainWindow inherits Window {
                     VerticalLayout { alignment: center;
                     ActionButton {
                         label: "Pair device"; icon-name: "qr_code_scanner"; vertical-stretch: 0; width: 165px;
-                        clicked => { root.pair-open = !root.pair-open; root.pair-code-requested(); }
+                        clicked => { root.pair-open = !root.pair-open; root.pair-code-requested(false); }
                     }
                     }
                 }
             }
             // ----- pairing strip (opens from header button) -----
             if root.pair-open: Rectangle {
-                height: 96px;
+                height: 108px;
                 background: Theme.bg-card;
                 Rectangle { x: 0px; y: parent.height - 1px; width: 100%; height: 1px; background: Theme.border-subtle; }
                 HorizontalLayout {
-                    padding: 16px; spacing: 16px;
-                    Icon { name: "qr_code_scanner"; size: 36px; tint: Theme.link; vertical-stretch: 0; }
+                    padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px; spacing: 16px;
+                    // Real QR (payload openbot-alt://pair?url=…&code=…), rendered
+                    // as a native Slint Path from the daemon's qr_payload.
+                    Rectangle {
+                        width: 84px; height: 84px; border-radius: 10px; vertical-stretch: 0;
+                        background: #ffffff;
+                        if root.pair-qr-w > 0: Path {
+                            x: 5px; y: 5px; width: 74px; height: 74px;
+                            viewbox-width: root.pair-qr-w; viewbox-height: root.pair-qr-h;
+                            commands: root.pair-qr-path; fill: #000000;
+                        }
+                        if root.pair-qr-w == 0: Icon { name: "qr_code_scanner"; size: 34px; tint: #888888; }
+                    }
                     VerticalLayout {
                         spacing: 2px;
                         Text { text: "Pair a phone or another device"; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
@@ -535,7 +594,7 @@ export component MainWindow inherits Window {
                     }
                     ActionButton {
                         label: "New code"; icon-name: "refresh"; vertical-stretch: 0;
-                        clicked => { root.pair-code-requested(); }
+                        clicked => { root.pair-code-requested(true); }
                     }
                     IconButton {
                         box: 34px; vertical-stretch: 0;
@@ -545,8 +604,10 @@ export component MainWindow inherits Window {
                 }
             }
             // ----- messages -----
-            ScrollView {
+            chat-scroll := ScrollView {
                 vertical-stretch: 1;
+                // Auto-stick to bottom when Rust bumps scroll-signal on new messages.
+                viewport-y: root.scroll-signal == 0 ? 0px : 0px - max(0px, self.viewport-height - self.visible-height);
                 VerticalLayout {
                     padding: 20px; spacing: 12px; alignment: start;
                     if root.messages.length == 0: HorizontalLayout {
@@ -573,11 +634,15 @@ export component MainWindow inherits Window {
                             border-radius: 16px;
                             border-color: msg.role == "user" ? transparent : Theme.border-subtle;
                             border-width: msg.role == "user" ? 0px : 1px;
+                            msg-touch := TouchArea {
+                                width: 100%; height: 100%;
                             VerticalLayout {
-                                padding: 12px; spacing: 5px;
+                                padding-left: 12px; padding-right: 12px; padding-top: 12px;
+                                padding-bottom: msg-touch.has-hover ? 42px : 12px;
+                                spacing: 5px;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: msg.role == "user" ? "YOU" : "AGENT"; color: msg.role == "user" ? #bcd7ff : Theme.text-faint; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                                    Text { text: msg.role == "user" ? "YOU" : "AGENT"; color: msg.role == "user" ? Theme.user-label : Theme.text-faint; font-size: 10px; font-weight: 700; vertical-alignment: center; }
                                     if msg.status == "running": HorizontalLayout {
                                         spacing: 4px;
                                         Icon { name: "sync"; size: 12px; tint: Theme.link; vertical-stretch: 0; }
@@ -594,35 +659,75 @@ export component MainWindow inherits Window {
                                         Text { text: "failed"; color: Theme.danger; font-size: 10px; font-weight: 600; vertical-alignment: center; }
                                     }
                                 }
-                                Text { text: msg.text; color: #eeeeF2; font-size: 14px; wrap: word-wrap; width: 560px; }
+                                Text { text: msg.text; color: Theme.text-primary; font-size: 14px; wrap: word-wrap; width: 560px; }
+                                // hover actions: speak (assistant), copy, retry (failed user), delete
+                                if msg-touch.has-hover: HorizontalLayout {
+                                    spacing: 2px;
+                                    if msg.role != "user": IconButton {
+                                        box: 24px;
+                                        Icon { name: "play_arrow"; size: 14px; tint: Theme.link; vertical-stretch: 0; }
+                                        clicked => { root.speak-message(msg.text); }
+                                    }
+                                    IconButton {
+                                        box: 24px;
+                                        Icon { name: "content_copy"; size: 14px; tint: Theme.text-muted; vertical-stretch: 0; }
+                                        clicked => { root.copy-message(msg.text); }
+                                    }
+                                    if msg.role == "user" && (msg.status == "failed" || msg.status == "cancelled"): IconButton {
+                                        box: 24px;
+                                        Icon { name: "refresh"; size: 14px; tint: Theme.warning; vertical-stretch: 0; }
+                                        clicked => { root.retry-message(msg.id); }
+                                    }
+                                    IconButton {
+                                        box: 24px;
+                                        Icon { name: "delete"; size: 14px; tint: Theme.danger; vertical-stretch: 0; }
+                                        clicked => { root.delete-message(msg.id); }
+                                    }
+                                }
+                                }
                             }
                         }
                     }
+                    bottom-anchor := Rectangle { height: 1px; }
                 }
             }
             // ----- composer / dictation -----
             VerticalLayout {
                 padding-left: 16px; padding-right: 16px; padding-bottom: 12px; padding-top: 4px; spacing: 6px;
+                // Recording pill (quickstt reference design): pulsing red dot +
+                // "Listening…", DotScope traces centre, bordered circular buttons.
                 if root.dict-listening: Rectangle {
-                    height: 64px; border-radius: Theme.r-lg;
-                    background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                    height: 56px; border-radius: 28px;
+                    background: Theme.bg-card; border-color: Theme.border-strong; border-width: 1px;
+                    Timer {
+                        interval: 500ms;
+                        running: root.dict-listening;
+                        triggered => { root.dict-dot-on = !root.dict-dot-on; }
+                    }
                     HorizontalLayout {
-                        padding: 10px; spacing: 10px;
-                        IconButton {
-                            box: 36px; vertical-stretch: 0;
-                            Icon { name: "close"; size: 18px; tint: Theme.text-secondary; vertical-stretch: 0; }
-                            clicked => { root.stop-dictation(false); }
+                        padding: 10px; spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 8px; vertical-stretch: 0;
+                            VerticalLayout { alignment: center;
+                                Rectangle {
+                                    width: 10px; height: 10px; border-radius: 5px;
+                                    background: root.dict-dot-on ? #ff334b : #ff334b59;
+                                    animate background { duration: 350ms; }
+                                }
+                            }
+                            Text { text: "Listening…"; color: Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                         }
                         Rectangle {
-                            horizontal-stretch: 1; height: 44px;
-                            Path { width: 100%; height: 44px; viewbox-width: 460; viewbox-height: 40; commands: root.scope-grid-path; fill: #ffffff.with-alpha(0.07); }
-                            Path { width: 100%; height: 44px; viewbox-width: 460; viewbox-height: 40; commands: root.scope-agent-path; fill: #DBD4C4.with-alpha(0.75); }
-                            Path { width: 100%; height: 44px; viewbox-width: 460; viewbox-height: 40; commands: root.scope-user-path; fill: #FAF5EB; }
+                            horizontal-stretch: 1; height: 36px;
+                            Path { width: 100%; height: 36px; viewbox-width: 460; viewbox-height: 40; commands: root.scope-grid-path; fill: #ffffff.with-alpha(0.07); }
+                            Path { width: 100%; height: 36px; viewbox-width: 460; viewbox-height: 40; commands: root.scope-agent-path; fill: #DBD4C4.with-alpha(0.75); }
+                            Path { width: 100%; height: 36px; viewbox-width: 460; viewbox-height: 40; commands: root.scope-user-path; fill: #FAF5EB; }
                         }
-                        IconButton {
-                            box: 36px; vertical-stretch: 0;
-                            Icon { name: "stop"; size: 17px; tint: Theme.text-secondary; vertical-stretch: 0; }
-                            clicked => { root.stop-dictation(true); }
+                        Rectangle {
+                            width: 34px; height: 34px; border-radius: 17px; vertical-stretch: 0;
+                            background: transparent; border-color: Theme.border-strong; border-width: 1px;
+                            Icon { name: "close"; size: 16px; tint: Theme.text-secondary; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.stop-dictation(false); } }
                         }
                         IconButton {
                             box: 36px; box-bg: Theme.accent; box-hover: Theme.accent-strong; vertical-stretch: 0;
@@ -712,7 +817,7 @@ export component MainWindow inherits Window {
                     }
                     Text { text: "Settings"; font-size: 20px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
                     Rectangle { width: 0px; horizontal-stretch: 1; }
-                    Text { text: "openbot-alt 0.1.0"; color: Theme.text-faint; font-size: 12px; vertical-alignment: center; }
+                    Text { text: "openbot-alt " + root.app-version; color: Theme.text-faint; font-size: 12px; vertical-alignment: center; }
                 }
                 HorizontalLayout {
                     spacing: 16px;
@@ -781,7 +886,45 @@ export component MainWindow inherits Window {
                                         VerticalLayout {
                                             spacing: 1px;
                                             Text { text: "Appearance"; font-size: 17px; font-weight: 700; color: Theme.text-primary; }
-                                            Text { text: "Bot avatar for the selected agent — style, shape, colour, expression."; color: Theme.text-muted; font-size: 12px; }
+                                            Text { text: "App colour theme, plus bot avatar for the selected agent — style, shape, colour, expression."; color: Theme.text-muted; font-size: 12px; }
+                                        }
+                                    }
+                                    // theme card: dark / light colour theme for the whole app
+                                    Rectangle {
+                                        border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
+                                        HorizontalLayout {
+                                            padding: 16px; spacing: 18px;
+                                            VerticalLayout {
+                                                spacing: 8px; horizontal-stretch: 1;
+                                                Text { text: "Colour theme"; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
+                                                Text { text: "Dark (default) or light — applies to every surface immediately and is remembered across restarts."; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                                            }
+                                            Rectangle {
+                                                width: 260px; height: 40px; border-radius: 12px; background: Theme.bg-input; horizontal-stretch: 0; vertical-stretch: 0;
+                                                HorizontalLayout {
+                                                    padding: 4px; spacing: 4px;
+                                                    Rectangle {
+                                                        horizontal-stretch: 1; border-radius: 9px;
+                                                        background: root.theme-dark ? Theme.accent : transparent;
+                                                        HorizontalLayout {
+                                                            alignment: center; spacing: 6px;
+                                                            Icon { name: "dark_mode"; size: 16px; tint: root.theme-dark ? #ffffff : Theme.text-secondary; vertical-stretch: 0; }
+                                                            Text { text: "Dark"; color: root.theme-dark ? #ffffff : Theme.text-secondary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                                        }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.theme-dark = true; root.theme-set("dark"); } }
+                                                    }
+                                                    Rectangle {
+                                                        horizontal-stretch: 1; border-radius: 9px;
+                                                        background: root.theme-dark ? transparent : Theme.accent;
+                                                        HorizontalLayout {
+                                                            alignment: center; spacing: 6px;
+                                                            Icon { name: "light_mode"; size: 16px; tint: root.theme-dark ? Theme.text-secondary : #ffffff; vertical-stretch: 0; }
+                                                            Text { text: "Light"; color: root.theme-dark ? Theme.text-secondary : #ffffff; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                                                        }
+                                                        TouchArea { mouse-cursor: pointer; clicked => { root.theme-dark = false; root.theme-set("light"); } }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     // preview card
@@ -1045,7 +1188,7 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                             if !m.selected: ActionButton {
-                                                label: "Select"; icon-name: "check"; primary: true; vertical-stretch: 0; width: 112px;
+                                                label: "Select"; icon-name: "check"; primary: true; vertical-stretch: 0; width: 112px; enabled: m.downloaded;
                                                 clicked => { root.stt-select(m.id); }
                                             }
                                             if !m.downloaded: ActionButton {
@@ -1080,6 +1223,7 @@ export component MainWindow inherits Window {
                                                             color: Theme.text-primary; font-size: 13px; vertical-alignment: center;
                                                             single-line: true;
                                                             input-type: password;
+                                                            accepted => { root.groq-save(groq-field.text); }
                                                         }
                                                     }
                                                 }
@@ -1126,7 +1270,7 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                             if root.tts-engine-selected != e.id: ActionButton {
-                                                label: "Select"; icon-name: "check"; primary: true; vertical-stretch: 0; width: 112px;
+                                                label: "Select"; icon-name: "check"; primary: true; vertical-stretch: 0; width: 112px; enabled: e.downloaded;
                                                 clicked => { root.tts-select-engine(e.id); }
                                             }
                                             if !e.downloaded: ActionButton {
@@ -1140,8 +1284,8 @@ export component MainWindow inherits Window {
                                         Text { text: "VOICES"; color: Theme.text-muted; font-size: 11px; font-weight: 700; vertical-alignment: center; }
                                         Rectangle { width: 0px; horizontal-stretch: 1; }
                                         ActionButton {
-                                            label: "Test voice"; icon-name: "play_arrow"; primary: true; vertical-stretch: 0; width: 160px;
-                                            clicked => { root.tts-test(); }
+                                            label: "Test voice"; icon-name: "play_arrow"; primary: true; vertical-stretch: 0; width: 160px; enabled: root.tts-engine-downloaded;
+                                            clicked => { root.tts-test(""); }
                                         }
                                     }
                                     ScrollView {
@@ -1154,9 +1298,9 @@ export component MainWindow inherits Window {
                                                 HorizontalLayout {
                                                     padding-left: 8px; padding-right: 8px; spacing: 10px;
                                                     IconButton {
-                                                        box: 28px; vertical-stretch: 0;
+                                                        box: 28px; vertical-stretch: 0; enabled: root.tts-engine-downloaded;
                                                         Icon { name: "play_arrow"; size: 16px; tint: Theme.link; vertical-stretch: 0; }
-                                                        clicked => { root.tts-select-voice(v.id); root.tts-test(); }
+                                                        clicked => { root.tts-select-voice(v.id); root.tts-test(v.id); }
                                                     }
                                                     if root.tts-voice-selected == v.id: Icon { name: "check_circle"; size: 17px; tint: Theme.accent; vertical-stretch: 0; }
                                                     if root.tts-voice-selected != v.id: Rectangle {
@@ -1194,20 +1338,23 @@ export component MainWindow inherits Window {
                                             padding: 8px; spacing: 2px;
                                             for h in root.harnesses: Rectangle {
                                                 height: 42px; border-radius: 10px;
+                                                background: h.active ? Theme.bg-hover : transparent;
+                                                TouchArea { mouse-cursor: pointer; clicked => { root.set-agent-harness(h.id); } }
                                                 HorizontalLayout {
                                                     padding-left: 10px; padding-right: 6px; spacing: 10px;
                                                     Rectangle { width: 9px; height: 9px; border-radius: 5px; background: h.installed ? Theme.success : Theme.text-faint; vertical-stretch: 0; }
                                                     Text { text: h.name; color: Theme.text-primary; font-size: 13px; font-weight: 600; width: 170px; vertical-alignment: center; overflow: elide; }
                                                     Text { text: h.installed ? h.version + " · " + h.source : "not installed"; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                                                     if h.update: Chip { label: "Update " + h.latest; dot: Theme.warning; }
+                                                    if h.active: Icon { name: "check_circle"; size: 17px; tint: Theme.accent; vertical-stretch: 0; }
                                                     IconButton {
                                                         box: 30px;
                                                         Icon { name: "list"; size: 16px; tint: Theme.link; vertical-stretch: 0; }
                                                         clicked => { root.refresh-models(h.id); }
                                                     }
                                                     IconButton {
-                                                        box: 30px;
-                                                        Icon { name: "download"; size: 16px; tint: Theme.text-secondary; vertical-stretch: 0; }
+                                                        box: 30px; enabled: h.installable;
+                                                        Icon { name: "download"; size: 16px; tint: h.update ? Theme.warning : Theme.text-secondary; vertical-stretch: 0; }
                                                         clicked => { root.download-harness(h.id); }
                                                     }
                                                     IconButton {
@@ -1269,8 +1416,11 @@ export component MainWindow inherits Window {
                                                             padding-left: 12px;
                                                             user-field := TextInput {
                                                                 horizontal-stretch: 1;
+                                                                text: root.network-user-text;
                                                                 color: Theme.text-primary; font-size: 13px; vertical-alignment: center;
                                                                 single-line: true;
+                                                                edited => { root.network-user-dirty = true; }
+                                                                accepted => { root.network-save(user-field.text, domain-field.text == "" ? root.tunnel-domain : domain-field.text); }
                                                             }
                                                         }
                                                     }
@@ -1285,8 +1435,11 @@ export component MainWindow inherits Window {
                                                             padding-left: 12px;
                                                             domain-field := TextInput {
                                                                 horizontal-stretch: 1;
+                                                                text: root.network-domain-text;
                                                                 color: Theme.text-primary; font-size: 13px; vertical-alignment: center;
                                                                 single-line: true;
+                                                                edited => { root.network-domain-dirty = true; }
+                                                                accepted => { root.network-save(user-field.text, domain-field.text == "" ? root.tunnel-domain : domain-field.text); }
                                                             }
                                                         }
                                                     }
@@ -1299,15 +1452,15 @@ export component MainWindow inherits Window {
                                             HorizontalLayout {
                                                 spacing: 8px;
                                                 ActionButton {
-                                                    label: "Start named tunnel"; icon-name: "cloud_done"; primary: true; vertical-stretch: 0;
+                                                    label: "Start named tunnel"; icon-name: "cloud_done"; primary: true; vertical-stretch: 0; enabled: !root.cf-running;
                                                     clicked => { root.start-tunnel("named"); }
                                                 }
                                                 ActionButton {
-                                                    label: "Quick tunnel"; icon-name: "bolt"; vertical-stretch: 0;
+                                                    label: "Quick tunnel"; icon-name: "bolt"; vertical-stretch: 0; enabled: !root.cf-running;
                                                     clicked => { root.start-tunnel("quick"); }
                                                 }
                                                 ActionButton {
-                                                    label: "Stop"; icon-name: "stop"; danger: true; vertical-stretch: 0;
+                                                    label: "Stop"; icon-name: "stop"; danger: true; vertical-stretch: 0; enabled: root.cf-running;
                                                     clicked => { root.stop-tunnel(); }
                                                 }
                                             }
@@ -1348,17 +1501,26 @@ export component MainWindow inherits Window {
                                         border-radius: Theme.r-lg; background: Theme.bg-card; border-color: Theme.border-subtle; border-width: 1px;
                                         HorizontalLayout {
                                             padding: 16px; spacing: 14px;
-                                            Icon { name: "qr_code_scanner"; size: 34px; tint: Theme.link; vertical-stretch: 0; }
+                                            Rectangle {
+                                                width: 76px; height: 76px; border-radius: 10px; vertical-stretch: 0;
+                                                background: #ffffff;
+                                                if root.pair-qr-w > 0: Path {
+                                                    x: 4px; y: 4px; width: 68px; height: 68px;
+                                                    viewbox-width: root.pair-qr-w; viewbox-height: root.pair-qr-h;
+                                                    commands: root.pair-qr-path; fill: #000000;
+                                                }
+                                                if root.pair-qr-w == 0: Icon { name: "qr_code_scanner"; size: 30px; tint: #888888; }
+                                            }
                                             VerticalLayout {
                                                 spacing: 2px; horizontal-stretch: 1;
                                                 Text { text: "Pair a device"; color: Theme.text-primary; font-size: 14px; font-weight: 700; }
                                                 Text { text: root.tunnel-url; color: Theme.text-muted; font-size: 12px; }
-                                                Text { text: "6-digit code, valid 5 minutes. The phone stores only its Bearer token."; color: Theme.text-faint; font-size: 11px; }
+                                                Text { text: "Scan the QR or enter the 6-digit code — valid 5 minutes. The phone stores only its Bearer token."; color: Theme.text-faint; font-size: 11px; }
                                             }
                                             Text { text: root.pair-code == "" ? "------" : root.pair-code; color: Theme.warning; font-size: 24px; font-weight: 700; vertical-alignment: center; }
                                             ActionButton {
                                                 label: "New code"; icon-name: "refresh"; vertical-stretch: 0;
-                                                clicked => { root.pair-code-requested(); }
+                                                clicked => { root.pair-code-requested(true); }
                                             }
                                         }
                                     }
@@ -1418,6 +1580,75 @@ export component MainWindow inherits Window {
         }
 
     }
+
+    // ---------- new-agent dialog (modal overlay over the whole window) ----------
+    if root.new-agent-open: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        background: #000000b3;
+        TouchArea { clicked => { root.new-agent-open = false; } }
+        Rectangle {
+            x: (parent.width - 460px) / 2; y: (parent.height - 446px) / 2;
+            width: 460px; height: 446px;
+            border-radius: Theme.r-xl;
+            background: Theme.bg-surface; border-color: Theme.border-strong; border-width: 1px;
+            VerticalLayout {
+                padding: 22px; spacing: 10px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        width: 40px; height: 40px; border-radius: 11px; background: Theme.bg-input; vertical-stretch: 0;
+                        Icon { name: "smart_toy"; size: 21px; tint: Theme.accent; }
+                    }
+                    VerticalLayout {
+                        spacing: 1px; horizontal-stretch: 1;
+                        Text { text: "New agent"; font-size: 17px; font-weight: 700; color: Theme.text-primary; }
+                        Text { text: "A persistent teammate with its own harness, model and instructions."; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+                Text { text: "NAME"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                Rectangle {
+                    height: 40px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        na-name := TextInput { horizontal-stretch: 1; color: Theme.text-primary; font-size: 14px; vertical-alignment: center; single-line: true; }
+                    }
+                }
+                Text { text: "HARNESS"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                na-combo := ComboBox { model: root.harness-ids; }
+                Text { text: "MODEL — BLANK = HARNESS DEFAULT"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                Rectangle {
+                    height: 40px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        na-model := TextInput { horizontal-stretch: 1; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true; }
+                    }
+                }
+                Text { text: "INSTRUCTIONS (OPTIONAL)"; color: Theme.text-faint; font-size: 10px; font-weight: 700; }
+                Rectangle {
+                    height: 58px; border-radius: 10px; background: Theme.bg-input; border-color: Theme.border-subtle; border-width: 1px;
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px;
+                        na-instructions := TextInput { horizontal-stretch: 1; color: Theme.text-primary; font-size: 13px; single-line: false; wrap: word-wrap; }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    ActionButton {
+                        label: "Cancel"; vertical-stretch: 0;
+                        clicked => { root.new-agent-open = false; }
+                    }
+                    ActionButton {
+                        label: "Create agent"; icon-name: "add"; primary: true; vertical-stretch: 0;
+                        enabled: na-name.text != "";
+                        clicked => {
+                            root.create-agent(na-name.text, root.harness-ids.length > 0 ? root.harness-ids[na-combo.current-index] : "opencode", na-model.text, na-instructions.text);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 // Dynamic island / notch overlay (separate frameless window driven from Rust).
 // Replicates upstream behaviour (observed live on 0.88.0):
@@ -1458,6 +1689,7 @@ export component NotchWindow inherits Window {
     changed pill-hovered => { root.notch-hover(root.pill-hovered); }
     callback clicked();
     callback notch-hover(bool);
+    callback notch-open-chat();
     Rectangle {
         width: 100%; height: 100%;
         background: transparent;
@@ -1494,6 +1726,12 @@ export component NotchWindow inherits Window {
                             if root.show-title: VerticalLayout {
                                 Text { text: root.notch-title; color: #ffffff; font-size: 13px; font-weight: 700; }
                                 if root.expanded: Text { text: root.subtitle; color: #dcdcdc; font-size: 11px; wrap: word-wrap; width: 260px; }
+                                if root.expanded: HorizontalLayout {
+                                    spacing: 4px;
+                                    VerticalLayout { alignment: center; Icon { name: "open_in_new"; size: 12px; tint: #7dd3fc; } }
+                                    Text { text: "Open chat" + (root.ear-bot-mood != "" ? " · " + root.ear-bot-mood : ""); color: #7dd3fc; font-size: 12px; font-weight: 600; vertical-alignment: center;
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.notch-open-chat(); } } }
+                                }
                             }
                         }
                         // trailing group: greeting emoji or mode badge (right ear)

@@ -91,7 +91,7 @@ object ModelDownloader {
                     }
                 }
                 check(part.length() == size) { "size mismatch $name: ${part.length()} != $size" }
-                part.renameTo(dest)
+                check(part.renameTo(dest)) { "rename failed for $name" }
                 completed += size
             }
             File(dir, "DOWNLOADED_FROM.txt").writeText("${CohereModelFiles.REPO} (source: CohereLabs/cohere-transcribe-2.0-nano)\n")
@@ -107,8 +107,19 @@ object ModelDownloader {
 
     fun enqueueAutoDownload(ctx: Context) {
         if (CohereModelFiles.isDownloaded(ctx)) { ModelDownloadState.done.value = true; return }
-        val req = OneTimeWorkRequestBuilder<ModelDownloadWorker>().build()
-        WorkManager.getInstance(ctx).enqueue(req)
+        val req = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+            .setConstraints(
+                androidx.work.Constraints.Builder()
+                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        // Unique work: three call sites used to race the same .part files.
+        WorkManager.getInstance(ctx).enqueueUniqueWork(
+            "cohere-nano-model-download",
+            androidx.work.ExistingWorkPolicy.KEEP,
+            req,
+        )
     }
 }
 

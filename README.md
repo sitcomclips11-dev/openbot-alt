@@ -13,7 +13,7 @@ managed CLI downloads with hourly update checks, phone control — rebuilt as:
 | Mobile app | Expo/React Native | **Kotlin + Jetpack Compose** (`android/`), QR pairing, on-device STT |
 | Bot avatar | Bloub SVG (`@norbert_bodziony/bloub`, MIT) | Same Bloub shapes/poses/expressions ported to Rust (Slint paths) and Kotlin (Compose Canvas), layered gradients/specular for the 3D plush look |
 | Dictation animation | — | opencode-android **DotScope** LED oscilloscope + hold-to-talk circle (ported specs) |
-| STT | cloud APIs | **Fully local**: Cohere Transcribe 2 Nano 450M (q4f16, CPU, verified) + Cohere Transcribe 2 (2B, GPU via CUDA/DirectML) downloadable models, auto-downloaded, always-on clean-mode VAD; optional Groq Whisper-large-v3-turbo by API key |
+| STT | cloud APIs | **Fully local**: Cohere Transcribe 2 Nano 450M (q4f16, CPU, verified) + Cohere Transcribe 2 2B (q4f16, verified on CPU; GPU via opt-in CUDA/DirectML builds) downloadable models, auto-downloaded, always-on clean-mode VAD; optional Groq Whisper-large-v3-turbo by API key |
 | TTS | cloud APIs | **Fully local, downloadable voices**: Kokoro-82M (54 voices, sherpa-onnx), Pocket TTS (Kyutai), Supertonic 3 (direct ONNX, verified live) |
 | Reachability | WebRTC/Signal (Cloudflare tunnel retired upstream) | **Cloudflare Tunnel** primary: whole app at `https://bot.yellod.dpdns.org`, each user/server at `https://<user-id>.bot.yellod.dpdns.org` (same tunnel, wildcard ingress; quick-tunnel fallback). **Tailscale** private secondary: per-user tailnet login in-app, MagicDNS direct, devices only on your tailnet. See `docs/networking.md` |
 
@@ -24,9 +24,9 @@ managed CLI downloads with hourly update checks, phone control — rebuilt as:
 - ✅ Harness detection: env override → managed → system precedence; found OpenCode 2.5.1 + Antigravity on this machine.
 - ✅ STT model auto-download (q4f16 encoder+decoder, 373 MB) and **real local transcription on CPU**:
   `POST /api/stt/transcribe` on the JFK test wav → *"Ask not what your country can do for you. Ask what you can do for your country."* (~4 s incl. load).
-- ✅ GUI builds (Slint 1.19) with animated Bloub bot (80 fps morph/blink/gaze; **Classic** + **Felt** styles), Dynamic Island notch (spring pill, greeting wave/flip, hover-expand), AgentDock side panel (all bots as seats), system tray, DotScope dictation bar, icon rail + bottom computer switcher, and a full Settings page (Appearance / Speech-to-text / Text-to-speech / Providers / Network / About) mirroring upstream's menu organisation (see `docs/research-openbot-menus.md`). Verified side-by-side against the original OpenBot 0.88.0 app (screenshots in `target/e2e/`).
-- ✅ Android: `./gradlew :app:assembleDebug` **builds** (103 MB debug APK, ONNX Runtime native libs included; CameraX QR pairing, local Cohere STT service). On-device run pending.
-- ✅ TTS: Supertonic 3 direct-ONNX synthesis verified live (44.1 kHz); Kokoro-82M (54 voices) via provisioned sherpa-onnx runtime; Pocket TTS download provisioned (decode pending). All downloadable/selectable from Settings.
+- ✅ GUI builds (Slint) with animated Bloub bot (80 fps morph/blink/gaze; **Classic** + **Felt** styles), **dark/light themes**, Dynamic Island notch (spring pill, greeting wave/flip, hover-expand, Open-chat action), AgentDock side panel (all bots as seats), system tray (close-to-tray), quickstt-style recording pill + DotScope dictation bar, new-agent dialog, message hover actions (speak/copy/retry/delete), real QR pairing, icon rail + bottom computer switcher (writes follow the selected server), and a full Settings page (Appearance / Speech-to-text / Text-to-speech / Providers / Network / About) mirroring upstream's menu organisation (see `docs/research-openbot-menus.md`). Verified side-by-side against the original OpenBot 0.88.0 app (screenshots in `target/e2e/`).
+- ✅ Android: `./gradlew :app:assembleDebug` **builds** (103 MB debug APK, ONNX Runtime native libs included; CameraX QR pairing, local Cohere STT service with FLOAT16-correct decoder tensors, KeyStore-encrypted token). JVM unit tests pass; on-device run still pending (no emulator/device on the dev box).
+- ✅ TTS: Supertonic 3 direct-ONNX, Kokoro-82M (54 voices) and Pocket TTS all verified live via the provisioned sherpa-onnx runtime. All downloadable/selectable from Settings.
 - ⏳ Desktop always-on mic dictation (`--features stt-live`) needs ALSA headers on Linux (`sudo apt install libasound2-dev`).
 
 See **BLOCKERS.md** for the honest remaining-work list, and `docs/` for the
@@ -35,9 +35,9 @@ research reports (openbot backend, animations, Cohere STT, Rust stack).
 ## Build & run (Linux x86_64 / Windows x86_64)
 
 ```bash
-# daemon + GUI (default features; STT download/VAD included, ONNX decode needs `onnx`)
+# daemon + GUI (ob-server defaults now include ONNX STT/TTS decode)
 cargo build --workspace
-cargo build -p ob-server --features ob-stt/onnx   # required for /api/stt/transcribe decode
+cargo build -p ob-server   # /api/stt/transcribe + Supertonic decode work out of the box
 ./target/debug/openbotd &                          # listens on 127.0.0.1:4319
 ./target/debug/openbot-gui                         # attaches to daemon (spawns it if absent)
 

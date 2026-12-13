@@ -31,10 +31,11 @@ struct AppState {
     registry: Arc<HarnessRegistry>,
     tx: broadcast::Sender<ServerEvent>,
     pairs: Arc<TokioMutex<HashMap<String, i64>>>, // code -> expiry ts
+    pair_failures: Arc<TokioMutex<Vec<i64>>>, // failed /api/pair attempts (ts) — brute-force brake
     workers_paused: Arc<TokioMutex<std::collections::HashSet<String>>>,
     cf_child: Arc<TokioMutex<Option<tokio::process::Child>>>,
     cf_url: Arc<TokioMutex<Option<String>>>,
-    model_cache: Arc<TokioMutex<HashMap<String, Vec<ob_core::harness::ModelInfo>>>>,
+    model_cache: Arc<TokioMutex<HashMap<String, (std::time::Instant, Vec<ob_core::harness::ModelInfo>)>>>,
 }
 
 fn now_ts() -> i64 { chrono::Utc::now().timestamp() }
@@ -68,10 +69,14 @@ async fn info(State(st): State<AppState>) -> Json<Value> {
 }
 
 async fn pair_start(State(st): State<AppState>) -> Json<PairStartResponse> {
-    // 6-digit code, 5-minute expiry (openbot-style pairing)
-    let code = format!("{:06}", (now_ts() as u64).wrapping_mul(2654435761) % 1_000_000);
+    // 6-digit code from a CSPRNG (uuid v4 bytes), 5-minute expiry.
+    // (Previously derived from the timestamp — guessable within the window.)
+    let b = uuid::Uuid::new_v4().into_bytes();
+    let code = format!("{:06}", u32::from_le_bytes([b[0], b[1], b[2], b[3]]) % 1_000_000);
     let mut pairs = st.pairs.lock().await;
-    pairs.insert(code.clone(), now_ts() + 300);
+    let now = now_ts();
+    pairs.retain(|_, exp| *exp > now); // prune expired codes
+    pairs.insert(code.clone(), now + 300);
     let cfg = st.cfg.lock().await.clone();
     let ts = ob_core::tunnel::status(&cfg).await;
     // Primary route: Cloudflare public URL; Tailscale only when preferred.
@@ -85,17 +90,36 @@ async fn pair_start(State(st): State<AppState>) -> Json<PairStartResponse> {
 }
 
 async fn pair(State(st): State<AppState>, Json(req): Json<PairRequest>) -> Result<Json<PairResponse>, StatusCode> {
+    // Brute-force brake: >10 failed attempts in 60 s -> 429 until the window slides.
+    {
+        let mut fails = st.pair_failures.lock().await;
+        let now = now_ts();
+        fails.retain(|t| *t > now - 60);
+        if fails.len() >= 10 { return Err(StatusCode::TOO_MANY_REQUESTS); }
+    }
     let mut pairs = st.pairs.lock().await;
     let exp = pairs.get(&req.code).cloned();
     match exp {
         Some(e) if e > now_ts() => { pairs.remove(&req.code); }
-        _ => return Err(StatusCode::UNAUTHORIZED),
+        _ => {
+            drop(pairs);
+            st.pair_failures.lock().await.push(now_ts());
+            return Err(StatusCode::UNAUTHORIZED);
+        }
     }
     drop(pairs);
     let token = uuid::Uuid::new_v4().to_string();
     st.store.add_token_hash(ob_core::store::sha256_hex(&token)).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let cfg = st.cfg.lock().await.clone();
-    let url = cfg.cloudflare_public_url().unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port));
+    // Prefer the LIVE tunnel URL (quick tunnel or named) over the configured one,
+    // with the same primary/secondary preference as pair_start.
+    let live_cf = st.cf_url.lock().await.clone();
+    let url = if cfg.prefer_tailscale {
+        let ts = ob_core::tunnel::status(&cfg).await;
+        ts.tailscale_url.clone().or(live_cf).or(ts.cloudflare_public_url.clone())
+    } else {
+        live_cf.or_else(|| cfg.cloudflare_public_url())
+    }.unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port));
     Ok(Json(PairResponse { token, server_url: url, protocol_version: PROTOCOL_VERSION }))
 }
 
@@ -104,11 +128,17 @@ async fn harnesses(State(st): State<AppState>, h: HeaderMap) -> Result<Json<Vec<
     Ok(Json(st.registry.detect_all().await))
 }
 
-async fn harness_models(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Query(_q): Query<HashMap<String, String>>) -> Result<Json<Vec<ob_core::harness::ModelInfo>>, StatusCode> {
+async fn harness_models(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Query(q): Query<HashMap<String, String>>) -> Result<Json<Vec<ob_core::harness::ModelInfo>>, StatusCode> {
     require_auth(&st, &h).await?;
-    if let Some(c) = st.model_cache.lock().await.get(&id) { return Ok(Json(c.clone())); }
+    // 5-minute TTL cache; ?refresh=1 forces a live re-pull (GUI Refresh button).
+    let refresh = q.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    if !refresh {
+        if let Some((at, c)) = st.model_cache.lock().await.get(&id) {
+            if at.elapsed() < std::time::Duration::from_secs(300) { return Ok(Json(c.clone())); }
+        }
+    }
     let models = st.registry.live_models(&id).await;
-    st.model_cache.lock().await.insert(id, models.clone());
+    st.model_cache.lock().await.insert(id, (std::time::Instant::now(), models.clone()));
     Ok(Json(models))
 }
 
@@ -175,8 +205,43 @@ async fn agent_messages(State(st): State<AppState>, h: HeaderMap, AxPath(id): Ax
     Ok(Json(st.store.messages(&id, 200)))
 }
 
+async fn delete_agent(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>) -> Result<Json<Value>, StatusCode> {
+    require_auth(&st, &h).await?;
+    let removed = st.store.remove_agent(&id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !removed { return Err(StatusCode::NOT_FOUND); }
+    st.workers_paused.lock().await.remove(&id);
+    let _ = st.tx.send(ServerEvent { kind: "agent.deleted".into(), agent_id: Some(id.clone()), payload: json!({"id": id}) });
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn delete_message(State(st): State<AppState>, h: HeaderMap, AxPath((aid, mid)): AxPath<(String, String)>) -> Result<Json<Value>, StatusCode> {
+    require_auth(&st, &h).await?;
+    match st.store.message(&mid) {
+        Some(m) if m.agent_id == aid => {}
+        _ => return Err(StatusCode::NOT_FOUND),
+    }
+    let removed = st.store.remove_message(&mid).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !removed { return Err(StatusCode::NOT_FOUND); }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Re-queue a user message (retry after failure). Marks it pending again and
+/// enqueues it at the tail of the agent's FIFO.
+async fn retry_message(State(st): State<AppState>, h: HeaderMap, AxPath((aid, mid)): AxPath<(String, String)>) -> Result<Json<ChatMessage>, StatusCode> {
+    require_auth(&st, &h).await?;
+    let mut m = st.store.message(&mid)
+        .filter(|m| m.agent_id == aid && m.role == "user")
+        .ok_or(StatusCode::NOT_FOUND)?;
+    m.status = "pending".into();
+    st.store.put_message(m.clone()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    st.store.enqueue(&aid, &m.id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _ = st.tx.send(ServerEvent { kind: "message.queued".into(), agent_id: Some(aid), payload: json!({"id": m.id}) });
+    Ok(Json(m))
+}
+
 async fn send_message(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPath<String>, Json(req): Json<SendMessageRequest>) -> Result<Json<ChatMessage>, StatusCode> {
     require_auth(&st, &h).await?;
+    if req.text.trim().is_empty() { return Err(StatusCode::BAD_REQUEST); }
     let agent = st.store.agent(&id).ok_or(StatusCode::NOT_FOUND)?;
     let _ = agent;
     let msg = ChatMessage { id: uuid::Uuid::new_v4().to_string(), agent_id: id.clone(), role: "user".into(),
@@ -203,41 +268,79 @@ async fn agent_pause(State(st): State<AppState>, h: HeaderMap, AxPath(id): AxPat
 
 async fn notch(State(st): State<AppState>, h: HeaderMap) -> Result<Json<NotchPresentation>, StatusCode> {
     require_auth(&st, &h).await?;
-    // latest pending/running wins (priority: failed > working > waiting)
+    // Global priority across ALL agents: failed(30) > working(20) > waiting(10).
     let agents = st.store.agents();
+    let mut best: Option<NotchPresentation> = None;
     for a in &agents {
         let msgs = st.store.messages(&a.id, 20);
-        if msgs.iter().any(|m| m.status == "failed") {
-            return Ok(Json(NotchPresentation { mode: NotchMode::Failed, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "needs attention".into(), priority: 30 }));
-        }
-        if msgs.iter().any(|m| m.status == "running") {
-            return Ok(Json(NotchPresentation { mode: NotchMode::Working, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "working…".into(), priority: 20 }));
-        }
-        if msgs.iter().any(|m| m.status == "pending") {
-            return Ok(Json(NotchPresentation { mode: NotchMode::Waiting, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "queued".into(), priority: 10 }));
+        let cand = if msgs.iter().any(|m| m.status == "failed") {
+            Some(NotchPresentation { mode: NotchMode::Failed, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "needs attention".into(), priority: 30 })
+        } else if msgs.iter().any(|m| m.status == "running") {
+            Some(NotchPresentation { mode: NotchMode::Working, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "working…".into(), priority: 20 })
+        } else if msgs.iter().any(|m| m.status == "pending") {
+            Some(NotchPresentation { mode: NotchMode::Waiting, agent_id: Some(a.id.clone()), title: a.name.clone(), subtitle: "queued".into(), priority: 10 })
+        } else { None };
+        if let Some(c) = cand {
+            if best.as_ref().map(|b| c.priority > b.priority).unwrap_or(true) { best = Some(c); }
         }
     }
+    if let Some(b) = best { return Ok(Json(b)); }
     Ok(Json(NotchPresentation { mode: NotchMode::Idle, agent_id: None, title: "OpenBot Alt".into(), subtitle: String::new(), priority: 0 }))
+}
+
+/// If the cloudflared child has exited, clear it (and the stale URL) so
+/// status never claims "running" for a dead tunnel.
+async fn prune_cf_child(st: &AppState) {
+    let mut guard = st.cf_child.lock().await;
+    let exited = match guard.as_mut() {
+        Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+        None => false,
+    };
+    if exited {
+        *guard = None;
+        drop(guard);
+        *st.cf_url.lock().await = None;
+        tracing::warn!("cloudflared tunnel process exited; cleared stale tunnel state");
+    }
 }
 
 async fn tunnels(State(st): State<AppState>, h: HeaderMap) -> Result<Json<ob_core::tunnel::TunnelStatus>, StatusCode> {
     require_auth(&st, &h).await?;
+    prune_cf_child(&st).await;
     let cfg = st.cfg.lock().await.clone();
     let mut s = ob_core::tunnel::status(&cfg).await;
     s.cloudflare_running = st.cf_child.lock().await.is_some();
-    if let Some(u) = st.cf_url.lock().await.clone() { s.cloudflare_public_url = Some(u); }
+    if s.cloudflare_running {
+        if let Some(u) = st.cf_url.lock().await.clone() { s.cloudflare_public_url = Some(u); }
+    }
     Ok(Json(s))
 }
 
 async fn cf_start(State(st): State<AppState>, h: HeaderMap, Json(body): Json<Value>) -> Result<Json<Value>, StatusCode> {
     require_auth(&st, &h).await?;
+    prune_cf_child(&st).await;
+    if st.cf_child.lock().await.is_some() {
+        return Ok(Json(json!({"ok": true, "already_running": true})));
+    }
     let cfg = st.cfg.lock().await.clone();
     let bin = ob_core::tunnel::cloudflared_bin().ok_or(StatusCode::BAD_REQUEST)?;
     let mode = body.get("mode").and_then(|m| m.as_str()).unwrap_or("quick");
     let args: Vec<String> = if mode == "named" {
-        let creds = ob_core::config_dir().join("cloudflared").join(format!("{}.json", cfg.cloudflare_tunnel_name));
-        let tunnel_id = body.get("tunnel_id").and_then(|t| t.as_str()).unwrap_or("");
-        let conf = ob_core::tunnel::write_cloudflare_config(&cfg, &creds, tunnel_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        // Credential discovery: config-dir copy first, then ~/.cloudflared/<tunnel-id>.json
+        // (where `cloudflared tunnel create` actually puts it), then any *.json there.
+        let tunnel_id = body.get("tunnel_id").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        let mut creds = ob_core::config_dir().join("cloudflared").join(format!("{}.json", cfg.cloudflare_tunnel_name));
+        if !creds.exists() {
+            if let Ok(home) = std::env::var("HOME") {
+                let cf_dir = std::path::PathBuf::from(home).join(".cloudflared");
+                let by_id = if tunnel_id.is_empty() { cf_dir.join(format!("{}.json", cfg.cloudflare_tunnel_name)) } else { cf_dir.join(format!("{tunnel_id}.json")) };
+                if by_id.exists() { creds = by_id; }
+                else if let Ok(rd) = std::fs::read_dir(&cf_dir) {
+                    if let Some(p) = rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().map(|x| x == "json").unwrap_or(false)) { creds = p; }
+                }
+            }
+        }
+        let conf = ob_core::tunnel::write_cloudflare_config(&cfg, &creds, &tunnel_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         vec!["tunnel".into(), "--config".into(), conf.to_string_lossy().into_owned(), "run".into(), cfg.cloudflare_tunnel_name.clone()]
     } else {
         vec!["tunnel".into(), "--url".into(), format!("http://127.0.0.1:{}", cfg.port)]
@@ -245,6 +348,14 @@ async fn cf_start(State(st): State<AppState>, h: HeaderMap, Json(body): Json<Val
     let mut child = tokio::process::Command::new(&bin).args(&args)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .kill_on_drop(true).spawn().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Drain stdout too (a full pipe buffer would deadlock cloudflared).
+    if let Some(stdout) = child.stdout.take() {
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await { tracing::debug!("cloudflared(out): {line}"); }
+        });
+    }
     let stderr = child.stderr.take().unwrap();
     let st2 = st.clone();
     tokio::spawn(async move {
@@ -303,10 +414,16 @@ async fn stt_transcribe(State(st): State<AppState>, h: HeaderMap, body: axum::bo
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e}")}))))?;
     if rate != 16000 { samples = ob_stt::engine::preprocess::resample_to_16k(&samples, rate); }
     let cfg_snap = st.cfg.lock().await.clone();
-    let engine = ob_stt::CohereEngine::new(ob_stt::download::dir_for_model(&cfg_snap.stt_model));
-    use ob_stt::Transcriber;
-    match engine.transcribe_pcm16_16k(&samples) {
-        Ok(t) => Ok(Json(json!({"text": t.text, "language": t.language, "words": t.words}))),
+    let dir = ob_stt::download::dir_for_model(&cfg_snap.stt_model);
+    // Model load + inference on a blocking thread (never stall async workers).
+    let result = tokio::task::spawn_blocking(move || {
+        use ob_stt::Transcriber;
+        let engine = ob_stt::CohereEngine::new(dir);
+        engine.transcribe_pcm16_16k(&samples).map(|t| (t.text, t.language, t.words))
+    }).await;
+    match result {
+        Ok(Ok((text, language, words))) => Ok(Json(json!({"text": text, "language": language, "words": words}))),
+        Ok(Err(e)) => Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": format!("{e}")})))),
         Err(e) => Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": format!("{e}")})))),
     }
 }
@@ -413,7 +530,7 @@ async fn settings_get(State(st): State<AppState>, h: HeaderMap) -> Result<Json<V
     let cfg = st.cfg.lock().await.clone();
     Ok(Json(json!({
         "stt_model": cfg.stt_model, "groq_key_set": groq_key(&cfg).is_some(),
-        "tts_engine": cfg.tts_engine, "tts_voice": cfg.tts_voice, "bot_style": cfg.bot_style,
+        "tts_engine": cfg.tts_engine, "tts_voice": cfg.tts_voice, "bot_style": cfg.bot_style, "theme": cfg.theme,
         "stt_always_on_clean_mode": cfg.stt_always_on_clean_mode,
         "cloudflare_public_url": cfg.cloudflare_public_url(),
         "user_id": cfg.user_id, "tunnel_domain": cfg.tunnel_domain,
@@ -429,6 +546,7 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
     if let Some(v) = body.get("tts_engine").and_then(|v| v.as_str()) { cfg.tts_engine = v.into(); }
     if let Some(v) = body.get("tts_voice").and_then(|v| v.as_str()) { cfg.tts_voice = v.into(); }
     if let Some(v) = body.get("bot_style").and_then(|v| v.as_str()) { cfg.bot_style = v.into(); }
+    if let Some(v) = body.get("theme").and_then(|v| v.as_str()) { if v == "dark" || v == "light" { cfg.theme = v.into(); } }
     if let Some(v) = body.get("stt_always_on_clean_mode").and_then(|v| v.as_bool()) { cfg.stt_always_on_clean_mode = v; }
     if let Some(v) = body.get("user_id").and_then(|v| v.as_str()) { cfg.user_id = v.trim().trim_start_matches('@').into(); }
     if let Some(v) = body.get("tunnel_domain").and_then(|v| v.as_str()) { cfg.tunnel_domain = ob_core::config::Config::normalize_host(v); }
@@ -438,8 +556,13 @@ async fn settings_post(State(st): State<AppState>, h: HeaderMap, Json(body): Jso
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    // Same token sources as HTTP authed(): store tokens + config-seeded tokens.
     let tok_ok = match q.get("token") {
-        Some(t) => st.store.token_hashes().contains(&ob_core::store::sha256_hex(t)),
+        Some(t) => {
+            let hash = ob_core::store::sha256_hex(t);
+            st.store.token_hashes().contains(&hash)
+                || st.cfg.lock().await.pairing_tokens_sha256.contains(&hash)
+        }
         None => false,
     };
     if !tok_ok { return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(); }
@@ -483,9 +606,42 @@ async fn ws_task(socket: axum::extract::ws::WebSocket, st: AppState) {
 
 // ---------- orchestration worker ----------
 
+fn truncate_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
 async fn run_prompt(st: &AppState, agent: &Agent, user_text: &str, msg_id: &str) -> anyhow::Result<String> {
     let def = ob_core::harness::harness_def(&agent.harness);
     let model = if agent.model.is_empty() { None } else { Some(agent.model.as_str()) };
+    // Persistent-teammate context: agent instructions + recent conversation.
+    // Stateless CLI harnesses (codex exec, claude -p, …) get this prepended;
+    // ACP/C-lain paths get the same text as the prompt; OpenAI-compat gets
+    // structured messages. (Previously instructions/history were ignored.)
+    let history = st.store.messages(&agent.id, 40);
+    let mut ctx = String::new();
+    if !agent.instructions.trim().is_empty() {
+        ctx.push_str(&format!("System instructions for this agent:\n{}\n\n", agent.instructions.trim()));
+    }
+    let prior: Vec<&ChatMessage> = history.iter().filter(|m| m.id != msg_id && (m.role == "user" || m.role == "assistant")).collect();
+    let prior = &prior[prior.len().saturating_sub(12)..];
+    if !prior.is_empty() {
+        ctx.push_str("Conversation so far:\n");
+        for m in prior {
+            let who = if m.role == "user" { "USER" } else { "AGENT" };
+            ctx.push_str(&format!("{who}: {}\n", truncate_chars(&m.text, 1500)));
+        }
+        ctx.push('\n');
+    }
+    let full_prompt = format!("{ctx}New user message:\n{user_text}");
+    let mut oa_messages: Vec<Value> = Vec::new();
+    if !agent.instructions.trim().is_empty() {
+        oa_messages.push(json!({"role": "system", "content": agent.instructions.trim()}));
+    }
+    for m in prior {
+        let role = if m.role == "user" { "user" } else { "assistant" };
+        oa_messages.push(json!({"role": role, "content": truncate_chars(&m.text, 1500)}));
+    }
+    oa_messages.push(json!({"role": "user", "content": user_text}));
     let tx = st.tx.clone();
     let agent_id = agent.id.clone();
     let mut delta_full = String::new();
@@ -501,7 +657,7 @@ async fn run_prompt(st: &AppState, agent: &Agent, user_text: &str, msg_id: &str)
         let bin = ob_core::harness::which(&c.command).ok_or_else(|| anyhow::anyhow!("custom acp binary missing"))?;
         let args: Vec<&str> = c.args.iter().map(|s| s.as_str()).collect();
         let mut d = String::new();
-        let out = ob_core::acp::acp_prompt(&bin, &args, std::path::Path::new(&agent.workspace), user_text, model, |t| on_text(t, &mut d)).await?;
+        let out = ob_core::acp::acp_prompt(&bin, &args, std::path::Path::new(&agent.workspace), &full_prompt, model, |t| on_text(t, &mut d)).await?;
         delta_full = out; return Ok(delta_full);
     }
     let def = def.ok_or_else(|| anyhow::anyhow!("unknown harness {}", agent.harness))?;
@@ -512,7 +668,7 @@ async fn run_prompt(st: &AppState, agent: &Agent, user_text: &str, msg_id: &str)
         ob_core::harness::HarnessKind::Acp => {
             let mut d = String::new();
             let args: Vec<&str> = def.acp_args.to_vec();
-            let out = ob_core::acp::acp_prompt(&bin, &args, std::path::Path::new(&agent.workspace), user_text, model, |t| on_text(t, &mut d)).await?;
+            let out = ob_core::acp::acp_prompt(&bin, &args, std::path::Path::new(&agent.workspace), &full_prompt, model, |t| on_text(t, &mut d)).await?;
             delta_full = out;
         }
         ob_core::harness::HarnessKind::CodexAppServer => {
@@ -520,26 +676,26 @@ async fn run_prompt(st: &AppState, agent: &Agent, user_text: &str, msg_id: &str)
             let mut args: Vec<String> = vec!["exec".into()];
             if let Some(m) = model { args.push("-m".into()); args.push(m.into()); }
             args.push("--skip-git-repo-check".into());
-            args.push(user_text.into());
+            args.push(full_prompt.clone());
             let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
             let out = tokio::time::timeout(std::time::Duration::from_secs(900),
                 tokio::process::Command::new(&bin).args(&arg_refs).current_dir(&agent.workspace)
-                    .stdin(std::process::Stdio::null()).output()).await.context("codex exec timeout")??;
+                    .stdin(std::process::Stdio::null()).kill_on_drop(true).output()).await.context("codex exec timeout")??;
             delta_full = String::from_utf8_lossy(&out.stdout).into_owned();
             if delta_full.trim().is_empty() { delta_full = String::from_utf8_lossy(&out.stderr).into_owned(); }
         }
         ob_core::harness::HarnessKind::Cli => {
             let args: Vec<String> = match def.id {
-                "opencode" => { let mut a = vec!["run".to_string()]; if let Some(m) = model { a.push("-m".into()); a.push(m.into()); } a.push(user_text.into()); a }
-                "claude" => { let mut a = vec!["-p".to_string()]; if let Some(m) = model { a.push("--model".into()); a.push(m.into()); } a.push(user_text.into()); a }
-                "grok" => { let mut a = vec!["-p".to_string()]; if let Some(m) = model { a.push("-m".into()); a.push(m.into()); } a.push(user_text.into()); a }
-                "pi" => { let mut a = vec!["-p".to_string()]; a.push(user_text.into()); a }
-                _ => vec![user_text.into()],
+                "opencode" => { let mut a = vec!["run".to_string()]; if let Some(m) = model { a.push("-m".into()); a.push(m.into()); } a.push(full_prompt.clone()); a }
+                "claude" => { let mut a = vec!["-p".to_string()]; if let Some(m) = model { a.push("--model".into()); a.push(m.into()); } a.push(full_prompt.clone()); a }
+                "grok" => { let mut a = vec!["-p".to_string()]; if let Some(m) = model { a.push("-m".into()); a.push(m.into()); } a.push(full_prompt.clone()); a }
+                "pi" => { let mut a = vec!["-p".to_string()]; a.push(full_prompt.clone()); a }
+                _ => vec![full_prompt.clone()],
             };
             let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
             let out = tokio::time::timeout(std::time::Duration::from_secs(900),
                 tokio::process::Command::new(&bin).args(&arg_refs).current_dir(&agent.workspace)
-                    .stdin(std::process::Stdio::null()).output()).await.context("cli timeout")??;
+                    .stdin(std::process::Stdio::null()).kill_on_drop(true).output()).await.context("cli timeout")??;
             delta_full = String::from_utf8_lossy(&out.stdout).into_owned();
             if delta_full.trim().is_empty() { delta_full = String::from_utf8_lossy(&out.stderr).into_owned(); }
         }
@@ -550,9 +706,9 @@ async fn run_prompt(st: &AppState, agent: &Agent, user_text: &str, msg_id: &str)
                 _ => std::env::var("OPENBOT_ALT_OPENAI_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".into()),
             };
             let mdl = model.unwrap_or("llama3.1");
-            let client = reqwest::Client::new();
+            let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(900)).build()?;
             let resp: Value = client.post(format!("{base}/chat/completions"))
-                .json(&json!({"model": mdl, "messages": [{"role": "user", "content": user_text}], "stream": false}))
+                .json(&json!({"model": mdl, "messages": oa_messages, "stream": false}))
                 .send().await?.error_for_status()?.json().await?;
             delta_full = resp.pointer("/choices/0/message/content").and_then(|c| c.as_str()).unwrap_or("").to_string();
         }
@@ -584,18 +740,25 @@ fn strip_ansi(s: &str) -> String {
 }
 
 async fn orchestration_loop(st: AppState) {
+    // Per-agent serialization: one in-flight turn per agent (FIFO order within
+    // an agent is guaranteed; different agents still run concurrently).
+    let in_flight = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<String>::new()));
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         for agent in st.store.agents() {
             if st.workers_paused.lock().await.contains(&agent.id) { continue; }
+            if in_flight.lock().unwrap().contains(&agent.id) { continue; }
             let Some(msg_id) = st.store.dequeue(&agent.id) else { continue };
             let Some(user_msg) = st.store.messages(&agent.id, 500).into_iter().find(|m| m.id == msg_id) else { continue };
+            in_flight.lock().unwrap().insert(agent.id.clone());
             let mut running = user_msg.clone(); running.status = "running".into();
             let _ = st.store.put_message(running);
             let _ = st.tx.send(ServerEvent { kind: "agent.state".into(), agent_id: Some(agent.id.clone()), payload: json!({"state": "working"}) });
             let stc = st.clone(); let ag = agent.clone(); let ut = user_msg.text.clone(); let mid = msg_id.clone();
+            let in_flight_c = in_flight.clone();
             tokio::spawn(async move {
-                match run_prompt(&stc, &ag, &ut, &mid).await {
+                let result = run_prompt(&stc, &ag, &ut, &mid).await;
+                match result {
                     Ok(text) => {
                         let mut done = user_msg.clone(); done.status = "done".into();
                         let _ = stc.store.put_message(done);
@@ -614,15 +777,15 @@ async fn orchestration_loop(st: AppState) {
                         let _ = stc.tx.send(ServerEvent { kind: "message.failed".into(), agent_id: Some(ag.id.clone()), payload: json!({"error": format!("{e:#}")}) });
                     }
                 }
+                in_flight_c.lock().unwrap().remove(&ag.id);
             });
-            break; // one turn per poll tick per agent set (FIFO fairness)
         }
     }
 }
 
 async fn hourly_update_checks(st: AppState) {
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        // Check at startup, then hourly (previously the first pass waited an hour).
         for def in ob_core::harness::HARNESSES {
             if let Ok(info) = st.registry.check_update(def.id).await {
                 if info.update_available {
@@ -631,6 +794,7 @@ async fn hourly_update_checks(st: AppState) {
                 }
             }
         }
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     }
 }
 
@@ -638,6 +802,10 @@ async fn hourly_update_checks(st: AppState) {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()
         .add_directive(tracing::Level::INFO.into())).init();
+    // Single-instance guard (held for the process lifetime): a second daemon
+    // would corrupt shared JSON state via concurrent whole-file writes.
+    let _instance_lock = ob_core::instance_lock("daemon")
+        .ok_or_else(|| anyhow::anyhow!("another openbotd instance is already running (daemon.lock held)"))?;
     let args: Vec<String> = std::env::args().collect();
     let cfg_path = args.iter().position(|a| a == "--config").and_then(|i| args.get(i + 1));
     let mut cfg = ob_core::Config::load_or_default();
@@ -649,15 +817,27 @@ async fn main() -> anyhow::Result<()> {
     }
     if args.iter().any(|a| a == "--lan") { cfg.bind_addr = "0.0.0.0".into(); }
     let store = Arc::new(Store::open()?);
-    // resume crash-safe queues: pending -> re-enqueue (idempotent-ish: dequeue order preserved by ts)
-    for m in store.pending_messages() {
-        if store.queue_len(&m.agent_id) == 0 { let _ = store.enqueue(&m.agent_id, &m.id); }
+    // Crash-safe resume: stranded `running` -> `pending`, then re-enqueue every
+    // pending message not already queued (set difference, ts order). The old
+    // "enqueue only if queue empty" lost all but the first stranded message.
+    match store.recover_pending() {
+        Ok(n) if n > 0 => tracing::info!("recovered {n} stranded running message(s) -> pending"),
+        _ => {}
+    }
+    for agent in store.agents() {
+        let queued: std::collections::HashSet<String> = store.queue_ids(&agent.id).into_iter().collect();
+        let mut pend: Vec<_> = store.messages(&agent.id, 100_000).into_iter().filter(|m| m.status == "pending").collect();
+        pend.sort_by_key(|m| m.ts);
+        for m in pend {
+            if !queued.contains(&m.id) { let _ = store.enqueue(&m.agent_id, &m.id); }
+        }
     }
     let registry = Arc::new(HarnessRegistry::new(cfg.custom_acp_agents.clone()));
     let (tx, _) = broadcast::channel::<ServerEvent>(512);
     let st = AppState {
         cfg: Arc::new(TokioMutex::new(cfg.clone())),
         store, registry, tx, pairs: Arc::new(TokioMutex::new(HashMap::new())),
+        pair_failures: Arc::new(TokioMutex::new(Vec::new())),
         workers_paused: Arc::new(TokioMutex::new(std::collections::HashSet::new())),
         cf_child: Arc::new(TokioMutex::new(None)), cf_url: Arc::new(TokioMutex::new(None)),
         model_cache: Arc::new(TokioMutex::new(HashMap::new())),
@@ -689,8 +869,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/harnesses/{id}/download", post(harness_download))
         .route("/api/local-models", get(local_models))
         .route("/api/agents", get(list_agents).post(create_agent))
-        .route("/api/agents/{id}", axum::routing::put(update_agent))
+        .route("/api/agents/{id}", axum::routing::put(update_agent).delete(delete_agent))
         .route("/api/agents/{id}/messages", get(agent_messages).post(send_message))
+        .route("/api/agents/{id}/messages/{mid}", axum::routing::delete(delete_message))
+        .route("/api/agents/{id}/messages/{mid}/retry", post(retry_message))
         .route("/api/agents/{id}/stop", post(agent_stop))
         .route("/api/agents/{id}/pause", post(agent_pause))
         .route("/api/notch", get(notch))
@@ -708,6 +890,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/tts/speak", post(tts_speak))
         .route("/api/settings", get(settings_get).post(settings_post))
         .route("/ws", get(ws_handler))
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(st);
 

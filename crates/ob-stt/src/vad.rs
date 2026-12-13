@@ -171,27 +171,89 @@ pub fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
     samples.iter().map(|s| *s as f32 / i16::MAX as f32).collect()
 }
 /// Parse a WAV (16-bit PCM, any rate -> caller resamples) into mono f32.
+/// Walks real RIFF subchunks (fmt/data in any order, extra chunks tolerated)
+/// instead of assuming a fixed 44-byte header.
 pub fn parse_wav(bytes: &[u8]) -> anyhow::Result<(Vec<f32>, u32)> {
     anyhow::ensure!(bytes.len() > 44 && &bytes[0..4] == b"RIFF", "not a WAV");
-    let channels = u16::from_le_bytes([bytes[22], bytes[23]]) as usize;
-    let rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
-    let bits = u16::from_le_bytes([bytes[34], bytes[35]]);
-    anyhow::ensure!(bits == 16, "only 16-bit WAV supported");
-    let mut i16s = Vec::new();
-    let mut i = 44;
-    while i + 1 < bytes.len() {
-        // stop at data chunk scanning is approximated: standard fmt at 44 works for our writers/clients
-        i16s.push(i16::from_le_bytes([bytes[i], bytes[i + 1]]));
-        i += 2;
+    let mut channels: usize = 1;
+    let mut rate: u32 = 16000;
+    let mut bits: u32 = 16;
+    let mut data: Option<&[u8]> = None;
+    let mut i = 12usize;
+    while i + 8 <= bytes.len() {
+        let id = &bytes[i..i + 4];
+        let size = u32::from_le_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]) as usize;
+        let start = i + 8;
+        let end = (start + size).min(bytes.len());
+        if id == b"fmt " && end - start >= 16 {
+            channels = u16::from_le_bytes([bytes[start + 2], bytes[start + 3]]) as usize;
+            rate = u32::from_le_bytes([bytes[start + 4], bytes[start + 5], bytes[start + 6], bytes[start + 7]]);
+            bits = u16::from_le_bytes([bytes[start + 14], bytes[start + 15]]) as u32;
+        } else if id == b"data" {
+            data = Some(&bytes[start..end]);
+        }
+        i = end + (size % 2);
     }
-    let mut mono = Vec::new();
-    for ch in i16s.chunks(channels.max(1)) { mono.push(ch.iter().sum::<i16>() as f32 / (i16::MAX as f32 * channels.max(1) as f32)); }
+    anyhow::ensure!(bits == 16, "only 16-bit WAV supported");
+    let data = data.ok_or_else(|| anyhow::anyhow!("WAV has no data chunk"))?;
+    let ch = channels.max(1);
+    let mut mono = Vec::with_capacity(data.len() / (2 * ch));
+    let mut frame = 0i32;
+    let mut n = 0usize;
+    for pair in data.chunks_exact(2) {
+        // i32 accumulation: loud stereo (e.g. 30000+30000) overflowed i16 sum.
+        frame += i16::from_le_bytes([pair[0], pair[1]]) as i32;
+        n += 1;
+        if n == ch { mono.push(frame as f32 / (i16::MAX as f32 * ch as f32)); frame = 0; n = 0; }
+    }
+    anyhow::ensure!(rate > 0, "WAV has no sample rate");
     Ok((mono, rate))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn make_wav(channels: u16, rate: u32, samples: &[i16], extra_junk: bool) -> Vec<u8> {
+        let mut v = Vec::new();
+        let data_bytes = samples.len() * 2;
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&[0u8; 4]);
+        v.extend_from_slice(b"WAVE");
+        if extra_junk { v.extend_from_slice(b"JUNK"); v.extend_from_slice(&4u32.to_le_bytes()); v.extend_from_slice(&[9u8; 4]); }
+        v.extend_from_slice(b"fmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&channels.to_le_bytes());
+        v.extend_from_slice(&rate.to_le_bytes());
+        v.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
+        v.extend_from_slice(&(channels * 2).to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+        for s in samples { v.extend_from_slice(&s.to_le_bytes()); }
+        v
+    }
+
+    #[test]
+    fn parse_wav_stereo_loud_no_overflow() {
+        // 30000 + 30000 would overflow an i16 sum; mean must be ~0.915.
+        let wav = make_wav(2, 16000, &[30000, 30000, -30000, -30000], false);
+        let (mono, rate) = parse_wav(&wav).unwrap();
+        assert_eq!(rate, 16000);
+        assert_eq!(mono.len(), 2);
+        assert!((mono[0] - 30000.0 / 32767.0).abs() < 0.01, "mono[0]={}", mono[0]);
+        assert!((mono[1] + 30000.0 / 32767.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn parse_wav_extra_chunk_and_mono() {
+        let wav = make_wav(1, 8000, &[0, 16384, -16384], true);
+        let (mono, rate) = parse_wav(&wav).unwrap();
+        assert_eq!(rate, 8000);
+        assert_eq!(mono.len(), 3);
+        assert!((mono[1] - 0.5).abs() < 0.01);
+    }
     #[test]
     fn segmenter_emits_on_speech_then_silence() {
         let mut s = SpeechSegmenter::new(VadConfig::default());

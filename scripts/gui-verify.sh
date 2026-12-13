@@ -122,6 +122,31 @@ case "$SCEN" in
     sleep 1; shot 02-collapsed
     click_client "28" "166" "menu toggle back"
     sleep 1; shot 03-expanded2 ;;
+  new-agent)
+    launch
+    click_client "28" "74" "rail add (new agent dialog)"
+    sleep 1; shot 01-dialog
+    # name field: dialog is 460x446 centred in the 1320x820 window (calibrated from capture)
+    click_client "660" "330" "name field"
+    type_text "Verify Bot"
+    click_client "810" "617" "Create agent button"
+    sleep 2; shot 02-created ;;
+  hover)
+    launch
+    # hover an assistant bubble (centre of the second AGENT bubble, calibrated)
+    ax=$(python3 -c "print(int($X + 600))"); ay=$(python3 -c "print(int($Y + 400 - 44))")
+    xdotool mousemove --sync "$ax" "$ay"; sleep 1
+    shot 01-hover-actions ;;
+  theme)
+    launch
+    click_client "28" "HEIGHT-74" "rail settings gear"
+    sleep 1
+    # Light toggle in the theme card (calibrate from capture)
+    click_client "1193" "181" "Light theme toggle"
+    sleep 1; shot 01-light-immediate
+    sleep 4; shot 02-light-late
+    click_client "1069" "181" "Dark theme toggle"
+    sleep 3; shot 03-dark ;;
   *) echo "unknown scenario: $SCEN"; exit 2 ;;
 esac
 kill_stale

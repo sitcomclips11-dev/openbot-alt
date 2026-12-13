@@ -68,22 +68,32 @@ pub struct CohereEngine {
 }
 
 
+/// The ONE ONNX Runtime environment for this process (ort allows exactly one;
+/// a second `EnvironmentBuilder::build()` errors). Shared by ob-stt and
+/// ob-tts (Supertonic) — each crate previously built its own, so whichever
+/// engine initialised second failed/panicked inside the daemon.
 #[cfg(feature = "onnx")]
-fn ort_env() -> &'static ort::environment::Environment {
-    // ORT allows ONE Environment per process.
+pub fn shared_ort_env() -> &'static ort::environment::Environment {
     static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
     ENV.get_or_init(|| {
-        let mut builder = ort::init();
+        // Register all providers in a SINGLE with_execution_providers call:
+        // in ort rc.15 that setter assigns, so calling it per-provider (as
+        // before) silently kept only the last one (CPU) — GPU never engaged.
+        let mut eps: Vec<ort::ep::ExecutionProviderDispatch> = Vec::new();
         #[cfg(feature = "cuda")]
-        { builder = builder.with_execution_providers([ort::ep::CUDA::default().build()]); }
+        eps.push(ort::ep::CUDA::default().build());
         #[cfg(feature = "directml")]
-        { builder = builder.with_execution_providers([ort::ep::DirectML::default().build()]); }
-        builder = builder.with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()]);
-        builder
+        eps.push(ort::ep::DirectML::default().build());
+        eps.push(ort::ep::CPU::default().with_arena_allocator(false).build());
+        ort::init()
+            .with_execution_providers(eps)
             .build()
             .expect("ort environment init")
     })
 }
+
+#[cfg(feature = "onnx")]
+fn ort_env() -> &'static ort::environment::Environment { shared_ort_env() }
 
 
 #[cfg(feature = "onnx")]
@@ -117,14 +127,29 @@ impl CohereEngine {
     pub fn is_model_present(&self) -> bool { crate::download::is_downloaded(&self.model_dir) }
 
     fn decode_tokens(&self, ids: &[i64]) -> String {
+        // Cache the parsed vocab per tokenizer path (re-parsing 1.8 MB of JSON
+        // on every utterance made always-on dictation wasteful).
+        static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<std::collections::HashMap<i64, String>>>>> = std::sync::OnceLock::new();
         let tok_path = self.model_dir.join("tokenizer.json");
-        let Ok(txt) = std::fs::read_to_string(&tok_path) else { return String::new() };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else { return String::new() };
-        let Some(vocab) = v.pointer("/model/vocab").and_then(|x| x.as_object()) else { return String::new() };
-        let mut rev: std::collections::HashMap<i64, String> = Default::default();
-        for (tok, id) in vocab { if let Some(i) = id.as_i64() { rev.insert(i, tok.clone()); } }
+        let cache = CACHE.get_or_init(|| std::sync::Mutex::new(Default::default()));
+        let rev = {
+            let mut guard = cache.lock().unwrap();
+            if let Some(r) = guard.get(&tok_path) { r.clone() } else {
+                let load = |p: &std::path::Path| -> Option<std::collections::HashMap<i64, String>> {
+                    let txt = std::fs::read_to_string(p).ok()?;
+                    let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
+                    let vocab = v.pointer("/model/vocab")?.as_object()?;
+                    let mut rev: std::collections::HashMap<i64, String> = Default::default();
+                    for (tok, id) in vocab { if let Some(i) = id.as_i64() { rev.insert(i, tok.replace('\u{2581}', " ")); } }
+                    Some(rev)
+                };
+                let r = std::sync::Arc::new(load(&tok_path).unwrap_or_default());
+                guard.insert(tok_path.clone(), r.clone());
+                r
+            }
+        };
         let mut s = String::new();
-        for id in ids { if let Some(tok) = rev.get(id) { s.push_str(&tok.replace('\u{2581}', " ")); } }
+        for id in ids { if let Some(tok) = rev.get(id) { s.push_str(tok); } }
         s.trim().to_string()
     }
 
@@ -164,37 +189,31 @@ impl CohereEngine {
             .map_err(|e| SttError::Other(anyhow::anyhow!("ort intra threads: {e}")))?
             .commit_from_file(&path)
             .map_err(|e| SttError::Other(anyhow::anyhow!("ort load {}: {e}", path.display())))?;
-        *g = Some(session);
-        // also load decoder graph (contract inspection + future greedy loop)
-        {
-            let mut dg = self.decoder_session.lock().unwrap();
-            if dg.is_none() {
-                let mut dcands: Vec<std::path::PathBuf> = Vec::new();
-                fn collect2(dir: &std::path::Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
-                    if depth > 3 { return; }
-                    let Ok(rd) = std::fs::read_dir(dir) else { return };
-                    for e in rd.flatten() {
-                        let p = e.path();
-                        if p.is_dir() { collect2(&p, depth + 1, out); }
-                        else if p.extension().map(|x| x == "onnx").unwrap_or(false) { out.push(p); }
-                    }
-                }
-                collect2(&self.model_dir, 0, &mut dcands);
-                dcands.retain(|p| {
-                    let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-                    n.contains("decoder") && n.contains("q4f16")
-                });
-                if let Some(dpath) = dcands.into_iter().next() {
-                    // build a second session from the same env via fresh builder
-                    let dsess = ort::session::Session::builder(ort_env())
-                        .map_err(|e| SttError::Other(anyhow::anyhow!("ort dec builder: {e}")))?
-                        .with_intra_threads(4)
-                        .map_err(|e| SttError::Other(anyhow::anyhow!("ort dec threads: {e}")))?
-                        .commit_from_file(&dpath)
-                        .map_err(|e| SttError::Other(anyhow::anyhow!("ort load decoder {}: {e}", dpath.display())))?;
-                    *dg = Some(dsess);
-                }
+        // Load the decoder graph too, but assign BOTH sessions only after
+        // every load succeeded — assigning the encoder first meant a decoder
+        // failure poisoned the engine forever (early-return saw encoder present).
+        let decoder_session = {
+            let mut dcands: Vec<std::path::PathBuf> = Vec::new();
+            collect(&self.model_dir, 0, &mut dcands);
+            dcands.retain(|p| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains("decoder"));
+            // Prefer the same lowest-quant tier (q4f16), accept any decoder tier.
+            dcands.sort_by_key(|p| {
+                let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                if n.contains("q4f16") { 0 } else if n.contains("q4") { 1 } else if n.contains("int8") || n.contains("q8") { 2 } else { 3 }
+            });
+            match dcands.into_iter().next() {
+                Some(dpath) => Some(ort::session::Session::builder(ort_env())
+                    .map_err(|e| SttError::Other(anyhow::anyhow!("ort dec builder: {e}")))?
+                    .with_intra_threads(4)
+                    .map_err(|e| SttError::Other(anyhow::anyhow!("ort dec threads: {e}")))?
+                    .commit_from_file(&dpath)
+                    .map_err(|e| SttError::Other(anyhow::anyhow!("ort load decoder {}: {e}", dpath.display())))?),
+                None => None,
             }
+        };
+        *g = Some(session);
+        if let Some(ds) = decoder_session {
+            *self.decoder_session.lock().unwrap() = Some(ds);
         }
         Ok(())
     }

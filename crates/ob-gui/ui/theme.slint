@@ -1,32 +1,36 @@
 // OpenBot Alt design tokens — single source for colour/shape/spacing.
 // Every surface in app.slint binds to Theme.* (no ad-hoc hex in layout code).
+// Dark is the default; `Theme.dark = false` switches the whole palette to
+// light (Appearance → Theme). Rust mirrors config `theme` into Theme.dark.
 export global Theme {
+    in-out property <bool> dark: true;
     // surfaces, dark -> raised
-    out property <color> bg-app: #0d0d11;
-    out property <color> bg-rail: #09090d;
-    out property <color> bg-sidebar: #121218;
-    out property <color> bg-surface: #16161d;
-    out property <color> bg-card: #1b1b23;
-    out property <color> bg-input: #1f1f28;
-    out property <color> bg-hover: #23232e;
-    out property <color> bg-active: #2a2a36;
+    out property <color> bg-app: Theme.dark ? #0d0d11 : #f4f4f7;
+    out property <color> bg-rail: Theme.dark ? #09090d : #ececf1;
+    out property <color> bg-sidebar: Theme.dark ? #121218 : #ffffff;
+    out property <color> bg-surface: Theme.dark ? #16161d : #ffffff;
+    out property <color> bg-card: Theme.dark ? #1b1b23 : #ffffff;
+    out property <color> bg-input: Theme.dark ? #1f1f28 : #ececf1;
+    out property <color> bg-hover: Theme.dark ? #23232e : #e4e4ec;
+    out property <color> bg-active: Theme.dark ? #2a2a36 : #d9d9e6;
     // lines
-    out property <color> border-subtle: #ffffff14;
-    out property <color> border-strong: #ffffff2b;
+    out property <color> border-subtle: Theme.dark ? #ffffff14 : #00000014;
+    out property <color> border-strong: Theme.dark ? #ffffff2b : #0000002b;
     // text
-    out property <color> text-primary: #f2f2f5;
-    out property <color> text-secondary: #c9c9d4;
-    out property <color> text-muted: #9a9aa6;
-    out property <color> text-faint: #6d6d7a;
+    out property <color> text-primary: Theme.dark ? #f2f2f5 : #17171c;
+    out property <color> text-secondary: Theme.dark ? #c9c9d4 : #3d3d47;
+    out property <color> text-muted: Theme.dark ? #9a9aa6 : #6a6a76;
+    out property <color> text-faint: Theme.dark ? #6d6d7a : #9a9aa6;
     // semantics / brand
     out property <color> accent: #8b5cf6;
     out property <color> accent-strong: #7c3aed;
-    out property <color> link: #7dd3fc;
-    out property <color> success: #3ecf8e;
-    out property <color> warning: #f0b429;
-    out property <color> danger: #e5484d;
+    out property <color> link: Theme.dark ? #7dd3fc : #0284c7;
+    out property <color> success: Theme.dark ? #3ecf8e : #15945c;
+    out property <color> warning: Theme.dark ? #f0b429 : #b97d0a;
+    out property <color> danger: Theme.dark ? #e5484d : #d92d20;
     out property <color> orange: #f08a24;
     out property <color> user-bubble: #2b4c7e;
+    out property <color> user-label: #bcd7ff;
     // shape
     out property <length> r-sm: 8px;
     out property <length> r-md: 12px;

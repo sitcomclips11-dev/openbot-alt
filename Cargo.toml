@@ -8,7 +8,6 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "OpenBot alternative: local-first persistent AI teammates (Rust daemon + Slint GUI + Kotlin Android client)"
-homepage = "https://github.com/nightly-labs/openbot"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -28,5 +27,6 @@ semver = "1"
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"
+# NOTE: panic = "unwind" (default) on purpose — with abort, any edge-case
+# panic in a handler/engine killed the whole daemon instead of one request.
 strip = true

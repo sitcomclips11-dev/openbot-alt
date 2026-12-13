@@ -217,14 +217,15 @@ impl HarnessRegistry {
             installed: path.is_some(), source,
             binary_path: path.map(|p| p.to_string_lossy().into_owned()),
             version, managed_version: None, latest_version: None, update_available: false,
-            installable: def.install != InstallSource::Manual || def.github_repo.is_some() || def.npm_package.is_some(),
+            installable: def.github_repo.is_some() || def.npm_package.is_some(),
             sign_in_hint: def.sign_in_hint.into(),
         }
     }
 
     pub async fn detect_all(&self) -> Vec<HarnessInfo> {
-        let mut out = Vec::new();
-        for def in HARNESSES { out.push(self.detect_one(def).await); }
+        // Version probes run concurrently (16 serial `--version` spawns made
+        // every GET /api/harnesses take seconds).
+        let mut out = futures_util::future::join_all(HARNESSES.iter().map(|d| self.detect_one(d))).await;
         for c in &self.custom {
             out.push(HarnessInfo {
                 id: c.id.clone(), name: c.name.clone(), kind: HarnessKind::Acp,

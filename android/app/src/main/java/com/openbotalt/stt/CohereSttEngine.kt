@@ -1,6 +1,7 @@
 package com.openbotalt.stt
 
 import android.util.Log
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -48,9 +49,8 @@ class CohereSttEngine(private val modelDir: File) {
     @Synchronized
     fun ensureLoaded() {
         if (!isDownloaded()) throw ModelMissingException()
-        if (encoder != null) return
+        if (encoder != null && decoder != null) return
         val e = OrtEnvironment.getEnvironment()
-        env = e
         fun session(f: File): OrtSession {
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(4)
@@ -60,11 +60,28 @@ class CohereSttEngine(private val modelDir: File) {
             }
             return e.createSession(f.absolutePath, opts)
         }
-        encoder = session(encoderFile)
-        decoder = session(decoderFile)
-        Log.i("CohereSTT", "encoder inputs=${encoder!!.inputNames} outputs=${encoder!!.outputNames}")
-        Log.i("CohereSTT", "decoder inputs=${decoder!!.inputNames} outputs=${decoder!!.outputNames}")
-        loadTokenizer()
+        // Assign ONLY on full success: previously encoder was stored before the
+        // decoder load, so a decoder failure poisoned the engine forever
+        // (guard saw encoder != null and short-circuited; decoder!! then NPEd).
+        var enc: OrtSession? = null
+        try {
+            enc = session(encoderFile)
+            val dec = session(decoderFile)
+            Log.i("CohereSTT", "encoder inputs=${enc.inputNames} outputs=${enc.outputNames}")
+            Log.i("CohereSTT", "decoder inputs=${dec.inputNames} outputs=${dec.outputNames}")
+            encoder = enc; decoder = dec; env = e
+            loadTokenizer()
+        } catch (t: Throwable) {
+            runCatching { enc?.close() }
+            throw t
+        }
+    }
+
+    /** Release native sessions (env is process-shared and intentionally kept). */
+    fun close() {
+        runCatching { decoder?.close() }
+        runCatching { encoder?.close() }
+        decoder = null; encoder = null
     }
 
     private fun loadTokenizer() {
@@ -117,10 +134,11 @@ class CohereSttEngine(private val modelDir: File) {
         encInputs["input_features"] = OnnxTensor.createTensor(
             e, java.nio.FloatBuffer.wrap(flat), longArrayOf(1, tFrames.toLong(), MelFrontend.N_MELS.toLong())
         )
-        val encOut = enc.run(encInputs)
-        val hiddenVal = encOut.get("last_hidden_state").orElseThrow { GraphContractException("no last_hidden_state") }
-        val hiddenTensor = hiddenVal as? OnnxTensor ?: throw GraphContractException("hidden not tensor")
-        val (encShape, encData) = tensorToFloats(hiddenTensor)
+        val (encShape, encData) = enc.run(encInputs).use { encOut ->
+            val hiddenVal = encOut.get("last_hidden_state").orElseThrow { GraphContractException("no last_hidden_state") }
+            val hiddenTensor = hiddenVal as? OnnxTensor ?: throw GraphContractException("hidden not tensor")
+            tensorToFloats(hiddenTensor)
+        }
         encInputs.values.forEach { runCatching { it.close() } }
 
         // ---- decoder greedy loop ----
@@ -140,21 +158,27 @@ class CohereSttEngine(private val modelDir: File) {
             inputs["input_ids"] = OnnxTensor.createTensor(e, java.nio.LongBuffer.wrap(curIds), longArrayOf(1, curIds.size.toLong()))
             inputs["encoder_hidden_states"] = f16Tensor(e, encShape, encData)
             for ((name, ct) in cache) inputs[name] = f16Tensor(e, ct.shape, ct.data)
-            val out = dec.run(inputs)
-            inputs.values.forEach { runCatching { it.close() } }
-            val logitsVal = out.get("logits").orElseThrow { GraphContractException("no logits") } as? OnnxTensor
-                ?: throw GraphContractException("logits not tensor")
-            val (_, logits) = tensorToFloats(logitsVal)
-            val vocab = 14965
-            val start = (logits.size - vocab).coerceAtLeast(0)
-            var best = 0; var bestV = Float.NEGATIVE_INFINITY
-            for (i in start until logits.size) if (logits[i] > bestV) { bestV = logits[i]; best = i - start }
-            // thread caches
-            for (pn in presentNames) {
-                val past = pn.replaceFirst("present.", "past_key_values.")
-                val v = out.get(pn).orElse(null) as? OnnxTensor ?: continue
-                val (shape, data) = tensorToFloats(v)
-                cache[past] = CacheT(shape, data)
+            // OrtResult must be closed every step (native results otherwise leak —
+            // up to 512 per segment in the always-on service).
+            var best = -1
+            dec.run(inputs).use { out ->
+                inputs.values.forEach { runCatching { it.close() } }
+                val logitsVal = out.get("logits").orElseThrow { GraphContractException("no logits") } as? OnnxTensor
+                    ?: throw GraphContractException("logits not tensor")
+                val (_, logits) = tensorToFloats(logitsVal)
+                val vocab = 14965
+                val start = (logits.size - vocab).coerceAtLeast(0)
+                var bestV = Float.NEGATIVE_INFINITY
+                var b = 0
+                for (i in start until logits.size) if (logits[i] > bestV) { bestV = logits[i]; b = i - start }
+                best = b
+                // thread caches
+                for (pn in presentNames) {
+                    val past = pn.replaceFirst("present.", "past_key_values.")
+                    val v = out.get(pn).orElse(null) as? OnnxTensor ?: continue
+                    val (shape, data) = tensorToFloats(v)
+                    cache[past] = CacheT(shape, data)
+                }
             }
             if (best == 3) return Transcript(decodeTokens(generated)) // EOS
             generated += best
@@ -164,8 +188,12 @@ class CohereSttEngine(private val modelDir: File) {
     }
 
     private fun f16Tensor(e: OrtEnvironment, shape: LongArray, data: FloatArray): OnnxTensor {
+        // CRITICAL: the 3-arg createTensor(env, ShortBuffer, shape) creates an
+        // INT16 tensor in ORT Java — the q4f16 graph expects FLOAT16 inputs, so
+        // the decoder failed on step 1. The 4-arg overload with OnnxJavaType.FLOAT16
+        // is required (the Rust port types Tensor::<f16> explicitly).
         val shorts = java.nio.ShortBuffer.wrap(ShortArray(data.size) { floatToHalfBits(data[it]) })
-        return OnnxTensor.createTensor(e, shorts, shape)
+        return OnnxTensor.createTensor(e, shorts, shape, OnnxJavaType.FLOAT16)
     }
 
     private fun tensorToFloats(t: OnnxTensor): Pair<LongArray, FloatArray> {
@@ -191,10 +219,14 @@ class CohereSttEngine(private val modelDir: File) {
 internal fun floatToHalfBits(f: Float): Short {
     val bits = java.lang.Float.floatToRawIntBits(f)
     val sign = ((bits ushr 16) and 0x8000)
-    var exp = ((bits ushr 23) and 0xFF) - 112
+    val rawExp = (bits ushr 23) and 0xFF
+    var exp = rawExp - 112
     var mant = bits and 0x7FFFFF
     return when {
-        exp >= 31 -> (sign or 0x7C00 or if (mant != 0) 0x200 else 0).toShort()
+        // Input inf/NaN (rawExp 255): preserve. Finite overflow -> inf (0x7C00),
+        // NOT NaN — the old code lumped both together by mantissa != 0.
+        rawExp == 0xFF -> (sign or 0x7C00 or if (mant != 0) 0x200 else 0).toShort()
+        exp >= 31 -> (sign or 0x7C00).toShort()
         exp <= 0 -> {
             if (exp < -10) sign.toShort() else {
                 mant = mant or 0x800000

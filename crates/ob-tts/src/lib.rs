@@ -134,18 +134,14 @@ pub fn engine_info(def: &TtsEngineDef) -> TtsEngineInfo {
 
 /// Download an engine's model files from HF (tree listing → all files under
 /// the repo, skipping huge unrelated assets >2GB). Progress callback.
-fn extract_tarbz2(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
-    let dec = bzip2::read::BzDecoder::new(bytes);
-    let mut tar = tar::Archive::new(dec);
-    tar.unpack(dest)?;
-    Ok(())
-}
-
-fn extract_zip(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+fn extract_zip_file(file: std::fs::File, dest: &Path) -> anyhow::Result<()> {
+    let mut zip = zip::ZipArchive::new(file)?;
     for i in 0..zip.len() {
         let mut f = zip.by_index(i)?;
-        let outpath = dest.join(f.name());
+        // Zip-slip guard: enclosed_name() rejects absolute paths and `..`
+        // traversal; entries that escape are skipped, never written outside dest.
+        let Some(rel) = f.enclosed_name().map(|p| p.to_path_buf()) else { continue };
+        let outpath = dest.join(&rel);
         if f.is_dir() {
             std::fs::create_dir_all(&outpath)?;
         } else {
@@ -158,20 +154,129 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
 
 async fn download_tarball<F>(url: &str, dest: &Path, is_zip: bool, on_progress: &mut F) -> anyhow::Result<()>
 where F: FnMut(&str, u64, u64) {
+    // Stream to a .part file (never buffer a multi-MB archive in RAM), report
+    // progress per chunk, then extract from disk.
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(1800)).build()?;
-    let resp = client.get(url).send().await?.error_for_status()?;
+    let mut resp = client.get(url).send().await?.error_for_status()?;
     let total = resp.content_length().unwrap_or(0);
-    let bytes = resp.bytes().await?;
-    on_progress(url.rsplit('/').next().unwrap_or(url), bytes.len() as u64, total.max(bytes.len() as u64));
     std::fs::create_dir_all(dest)?;
-    if is_zip { extract_zip(&bytes, dest)?; } else { extract_tarbz2(&bytes, dest)?; }
-    Ok(())
+    let part = dest.with_extension("part");
+    let mut received = 0u64;
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::File::create(&part).await?;
+        while let Some(chunk) = resp.chunk().await? {
+            received += chunk.len() as u64;
+            file.write_all(&chunk).await?;
+            on_progress(url.rsplit('/').next().unwrap_or(url), received, total.max(received));
+        }
+        file.flush().await?;
+    }
+    let f = std::fs::File::open(&part)?;
+    let result = if is_zip { extract_zip_file(f, dest) } else {
+        let dec = bzip2::read::BzDecoder::new(f);
+        let mut tar = tar::Archive::new(dec);
+        tar.unpack(dest).map_err(|e| anyhow::anyhow!("{e}"))
+    };
+    let _ = std::fs::remove_file(&part);
+    result
+}
+
+/// Run a command with a hard timeout (sherpa subprocesses previously had
+/// none — a hung binary leaked the calling spawn_blocking task forever).
+/// Stdout/stderr are drained on reader threads so pipes can't deadlock.
+pub(crate) fn run_with_timeout(cmd: &mut std::process::Command, timeout: std::time::Duration) -> anyhow::Result<std::process::Output> {
+    use std::io::Read as _;
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut out_pipe = child.stdout.take().expect("piped stdout");
+    let out_thread = std::thread::spawn(move || { let mut b = Vec::new(); let _ = out_pipe.read_to_end(&mut b); b });
+    let mut err_pipe = child.stderr.take().expect("piped stderr");
+    let err_thread = std::thread::spawn(move || { let mut b = Vec::new(); let _ = err_pipe.read_to_end(&mut b); b });
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait()? {
+            Some(status) => {
+                let stdout = out_thread.join().unwrap_or_default();
+                let stderr = err_thread.join().unwrap_or_default();
+                return Ok(std::process::Output { status, stdout, stderr });
+            }
+            None => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(anyhow::anyhow!("command timed out after {timeout:?}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// Split text into synth-sized chunks at sentence boundaries (sherpa takes a
+/// single argv string: huge inputs hit ARG_MAX and leading-dash text parses
+/// as flags in some engines).
+pub(crate) fn split_text_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    let max_chars = max_chars.max(50);
+    let mut sentences: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        if cur.len() + word.len() + 1 > max_chars && !cur.is_empty() {
+            sentences.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() { cur.push(' '); }
+        cur.push_str(word);
+    }
+    if !cur.trim().is_empty() { sentences.push(cur); }
+    if sentences.is_empty() { sentences.push(text.to_string()); }
+    sentences
+}
+
+fn wav_data_chunk(wav: &[u8]) -> Option<&[u8]> {
+    // Find the "data" subchunk and return its payload bytes.
+    let mut i = 12usize;
+    while i + 8 <= wav.len() {
+        let id = &wav[i..i + 4];
+        let size = u32::from_le_bytes([wav[i + 4], wav[i + 5], wav[i + 6], wav[i + 7]]) as usize;
+        if id == b"data" {
+            let start = i + 8;
+            return wav.get(start..(start + size).min(wav.len()));
+        }
+        i += 8 + size + (size % 2);
+    }
+    None
+}
+
+/// Concatenate chunk WAVs (16-bit PCM) into one WAV at `sample_rate`.
+pub(crate) fn concat_wavs(wavs: &[Vec<u8>], sample_rate: u32) -> Vec<u8> {
+    let mut samples: Vec<f32> = Vec::new();
+    for w in wavs {
+        if let Some(data) = wav_data_chunk(w) {
+            for pair in data.chunks_exact(2) {
+                samples.push(i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0);
+            }
+        }
+    }
+    encode_wav(&samples, sample_rate)
 }
 
 /// Provision sherpa-onnx runtime (once) into tts/sherpa-runtime/.
 pub async fn provision_sherpa_runtime<F>(on_progress: &mut F) -> anyhow::Result<()>
 where F: FnMut(&str, u64, u64) {
-    if crate::kokoro::sherpa_bin().is_some() { return Ok(()); }
+    // Binary present is not enough (a partial extraction passes that check):
+    // on unix the shared libs must also be there; otherwise re-provision.
+    if crate::kokoro::sherpa_bin().is_some() {
+        #[cfg(unix)]
+        {
+            let lib_ok = crate::kokoro::sherpa_lib_dir()
+                .and_then(|d| std::fs::read_dir(&d).ok())
+                .map(|mut r| r.next().is_some())
+                .unwrap_or(false);
+            if lib_ok { return Ok(()); }
+        }
+        #[cfg(not(unix))]
+        { return Ok(()); }
+    }
     let dest = tts_root().join("sherpa-runtime");
     #[cfg(target_os = "windows")]
     let (url, is_zip) = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared.zip", true);
@@ -288,5 +393,73 @@ pub fn make_engine(engine_id: &str) -> Option<Box<dyn TtsEngine>> {
         "pocket" => Some(Box::new(pocket::PocketEngine::new(engine_dir("pocket")))),
         "supertonic" => Some(Box::new(supertonic::SupertonicEngine::new(engine_dir("supertonic")))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn encode_wav_header_and_clamp() {
+        let wav = encode_wav(&[0.0, 0.5, -0.5, 2.0], 24000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 24000);
+        assert_eq!(wav.len(), 44 + 8);
+        // 2.0 clamps to i16::MAX
+        assert_eq!(i16::from_le_bytes([wav[50], wav[51]]), i16::MAX);
+    }
+
+    #[test]
+    fn chunks_respect_bound_and_preserve_words() {
+        let text = (0..50).map(|_| "word").collect::<Vec<_>>().join(" ");
+        let chunks = split_text_chunks(&text, 60);
+        assert!(chunks.len() > 1);
+        for c in &chunks { assert!(c.chars().count() <= 60, "chunk too long: {c:?}"); }
+        assert_eq!(chunks.join(" ").split_whitespace().count(), 50);
+    }
+
+    #[test]
+    fn concat_wavs_joins_samples() {
+        let a = encode_wav(&[0.25; 10], 16000);
+        let b = encode_wav(&[-0.25; 5], 16000);
+        let joined = concat_wavs(&[a, b], 16000);
+        // 15 samples * 2 bytes + 44 header
+        assert_eq!(joined.len(), 44 + 30);
+    }
+
+    #[test]
+    fn extract_zip_rejects_traversal() {
+        // Craft a zip with a zip-slip entry; extraction must not write outside dest.
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("../evil.txt", opts).unwrap();
+            w.write_all(b"pwned").unwrap();
+            w.start_file("good.txt", opts).unwrap();
+            w.write_all(b"fine").unwrap();
+            w.finish().unwrap();
+        }
+        let root = std::env::temp_dir().join(format!("obtts-zipslip-{}", std::process::id()));
+        let dest = root.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let archive = root.join("a.zip");
+        std::fs::write(&archive, &buf).unwrap();
+        extract_zip_file(std::fs::File::open(&archive).unwrap(), &dest).unwrap();
+        assert!(dest.join("good.txt").exists());
+        assert!(!root.join("evil.txt").exists(), "zip-slip wrote outside dest!");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kokoro_lang_gender_mapping() {
+        let s = |x: &str| Some(x.to_string());
+        assert_eq!(kokoro_lang_gender("af_heart"), (s("en"), s("female")));
+        assert_eq!(kokoro_lang_gender("bm_daniel"), (s("en-GB"), s("male")));
+        assert_eq!(kokoro_lang_gender("jf_gongitsune"), (s("ja"), s("female")));
+        assert_eq!(kokoro_lang_gender("zm_yunjian"), (s("zh"), s("male")));
     }
 }

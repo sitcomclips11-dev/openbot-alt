@@ -233,7 +233,8 @@ pub mod mic {
                 let mut o = Vec::with_capacity((mono.len() as f64 / ratio) as usize);
                 let mut i = 0.0f64;
                 while (i as usize) < mono.len() {
-                    let a = mono[i as usize]; let b = mono[(i as usize) + 1].min(mono.len().saturating_sub(1));
+                    let a = mono[i as usize];
+                    let b = mono[((i as usize) + 1).min(mono.len().saturating_sub(1))];
                     o.push((a as f64 + (b as f64 - a as f64) * (i.fract())) as f32);
                     i += ratio;
                 }

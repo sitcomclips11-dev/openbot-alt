@@ -24,6 +24,8 @@ pub struct Config {
     pub tts_voice: String,
     #[serde(default = "default_bot_style")]
     pub bot_style: String, // classic | felt (exact OpenBot felt look)
+    #[serde(default = "default_theme")]
+    pub theme: String, // dark | light (GUI colour theme)
     #[serde(default)]
     pub pairing_tokens_sha256: Vec<String>,
     #[serde(default)]
@@ -41,6 +43,7 @@ pub struct CustomAcpAgent {
 fn default_stt_model() -> String { "cohere-nano-450m".into() }
 fn default_tts_engine() -> String { "kokoro".into() }
 fn default_bot_style() -> String { "classic".into() }
+fn default_theme() -> String { "dark".into() }
 
 impl Default for Config {
     fn default() -> Self {
@@ -64,6 +67,7 @@ impl Default for Config {
             tts_engine: default_tts_engine(),
             tts_voice: String::new(),
             bot_style: default_bot_style(),
+            theme: default_theme(),
             pairing_tokens_sha256: Vec::new(),
             custom_acp_agents: Vec::new(),
         }
@@ -75,8 +79,17 @@ impl Config {
         crate::config_dir().join("config.json")
     }
     pub fn load_or_default() -> Self {
-        match std::fs::read_to_string(Self::path()) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        let path = Self::path();
+        match std::fs::read_to_string(&path) {
+            Ok(s) => match serde_json::from_str(&s) {
+                Ok(v) => v,
+                Err(e) => {
+                    let q = path.with_extension(format!("json.corrupt-{}", chrono::Utc::now().timestamp()));
+                    let _ = std::fs::rename(&path, &q);
+                    eprintln!("openbot-alt: config.json is corrupt ({e}); quarantined to {} — using defaults", q.display());
+                    Self::default()
+                }
+            },
             Err(_) => Self::default(),
         }
     }
@@ -87,7 +100,8 @@ impl Config {
         }
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(tmp, p)?;
+        if let Ok(f) = std::fs::File::open(&tmp) { let _ = f.sync_all(); }
+        std::fs::rename(&tmp, &p)?;
         Ok(())
     }
     /// Normalize a user-entered domain/host: strip scheme, path and trailing dots.

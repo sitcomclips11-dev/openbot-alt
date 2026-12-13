@@ -60,13 +60,11 @@ class MainActivity : ComponentActivity() {
                         loaded = true
                         // STT model auto-downloads after installation/first run (lowest usable quant, CPU).
                         ModelDownloader.enqueueAutoDownload(applicationContext)
-                        if (deepCode != null && deepUrl != null && token == null) {
-                            val c = ApiClient(deepUrl.trimEnd('/'), "")
-                            c.pair(deepCode).onSuccess { pr ->
-                                token = pr.token; url = deepUrl.trimEnd('/')
-                                store.save(pr.token, url)
-                            }
-                        }
+                        // Deep links NO LONGER auto-pair (any app/site could fire
+                        // openbot-alt://pair?url=<attacker>&code=<x> and silently
+                        // pair this device to an attacker server). The link now
+                        // prefills the Pair screen (url + code) and the USER taps
+                        // Connect to confirm.
                     }
 
                     if (!loaded) {
@@ -74,7 +72,7 @@ class MainActivity : ComponentActivity() {
                             BloubBot(Modifier.size(120.dp), shape = "cercle", expressionId = "attentif", colorHex = "#3b93f0", mood = BotMood.CONNECTING)
                         }
                     } else if (token.isNullOrEmpty()) {
-                        PairScreen(initialUrl = url) { tok, u ->
+                        PairScreen(initialUrl = url, initialCode = deepCode.orEmpty()) { tok, u ->
                             token = tok; url = u
                             scopeLaunch { store.save(tok, u) }
                         }
@@ -82,7 +80,13 @@ class MainActivity : ComponentActivity() {
                         val client = remember(token, url) { ApiClient(url, token!!) }
                         val sel = selected
                         if (sel == null) {
-                            AgentsScreen(client = client, onOpenAgent = { selected = it }, onConfigureStt = {})
+                            AgentsScreen(
+                                client = client, onOpenAgent = { selected = it }, onConfigureStt = {},
+                                onDisconnect = {
+                                    token = null; url = ""
+                                    scopeLaunch { store.clear() }
+                                },
+                            )
                         } else {
                             ChatScreen(client = client, agent = sel, onBack = { selected = null })
                         }

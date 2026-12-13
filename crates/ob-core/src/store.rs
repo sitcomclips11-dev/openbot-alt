@@ -27,7 +27,16 @@ impl Store {
     pub fn open() -> anyhow::Result<Self> {
         let path = crate::data_dir().join("state.json");
         let state = match std::fs::read_to_string(&path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Ok(s) => match serde_json::from_str(&s) {
+                Ok(v) => v,
+                Err(e) => {
+                    // Never silently wipe: quarantine the corrupt file for inspection.
+                    let q = path.with_extension(format!("json.corrupt-{}", chrono::Utc::now().timestamp()));
+                    let _ = std::fs::rename(&path, &q);
+                    eprintln!("openbot-alt: state.json is corrupt ({e}); quarantined to {} — starting with empty state", q.display());
+                    StoreState::default()
+                }
+            },
             Err(_) => StoreState::default(),
         };
         Ok(Self { path, state: Mutex::new(state) })
@@ -36,7 +45,12 @@ impl Store {
         if let Some(d) = self.path.parent() { std::fs::create_dir_all(d)?; }
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(st)?)?;
+        // fsync file before rename, then fsync the directory so the rename
+        // itself is durable (crash-safety for queued messages).
+        if let Ok(f) = std::fs::File::open(&tmp) { let _ = f.sync_all(); }
         std::fs::rename(&tmp, &self.path)?;
+        #[cfg(unix)]
+        if let Some(d) = self.path.parent() { if let Ok(dir) = std::fs::File::open(d) { let _ = dir.sync_all(); } }
         Ok(())
     }
     pub fn agents(&self) -> Vec<Agent> { self.state.lock().unwrap().agents.clone() }
@@ -56,7 +70,54 @@ impl Store {
     pub fn put_message(&self, m: ChatMessage) -> anyhow::Result<()> {
         let mut st = self.state.lock().unwrap();
         if let Some(ex) = st.messages.iter_mut().find(|x| x.id == m.id) { *ex = m; } else { st.messages.push(m); }
+        // Bound growth: keep the newest 5000 messages per agent (history reads
+        // only ever surface the latest 200 anyway).
+        let aid = st.messages.last().map(|x| x.agent_id.clone()).unwrap_or_default();
+        let idx: Vec<usize> = st.messages.iter().enumerate().filter(|(_, x)| x.agent_id == aid).map(|(i, _)| i).collect();
+        if idx.len() > 5000 {
+            let drop_n = idx.len() - 5000;
+            let drop_ids: std::collections::HashSet<String> = idx[..drop_n].iter().map(|&i| st.messages[i].id.clone()).collect();
+            st.messages.retain(|x| x.agent_id != aid || !drop_ids.contains(&x.id));
+        }
         self.save_locked(&st)
+    }
+    /// Crash recovery: messages left `running` by a dead process go back to
+    /// `pending` so startup resume can re-enqueue them.
+    pub fn recover_pending(&self) -> anyhow::Result<usize> {
+        let mut st = self.state.lock().unwrap();
+        let mut n = 0;
+        for m in st.messages.iter_mut() {
+            if m.status == "running" { m.status = "pending".into(); n += 1; }
+        }
+        if n > 0 { self.save_locked(&st)?; }
+        Ok(n)
+    }
+    pub fn queue_ids(&self, agent_id: &str) -> Vec<String> {
+        self.state.lock().unwrap().queues.get(agent_id).cloned().unwrap_or_default()
+    }
+    /// Remove an agent plus all of its messages and queue entries.
+    pub fn remove_agent(&self, agent_id: &str) -> anyhow::Result<bool> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.agents.len();
+        st.agents.retain(|a| a.id != agent_id);
+        st.messages.retain(|m| m.agent_id != agent_id);
+        st.queues.remove(agent_id);
+        let removed = st.agents.len() != before;
+        if removed { self.save_locked(&st)?; }
+        Ok(removed)
+    }
+    /// Remove one message (and drop it from the agent's pending queue if queued).
+    pub fn remove_message(&self, message_id: &str) -> anyhow::Result<bool> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.messages.len();
+        st.messages.retain(|m| m.id != message_id);
+        for q in st.queues.values_mut() { q.retain(|id| id != message_id); }
+        let removed = st.messages.len() != before;
+        if removed { self.save_locked(&st)?; }
+        Ok(removed)
+    }
+    pub fn message(&self, message_id: &str) -> Option<ChatMessage> {
+        self.state.lock().unwrap().messages.iter().find(|m| m.id == message_id).cloned()
     }
     pub fn enqueue(&self, agent_id: &str, message_id: &str) -> anyhow::Result<()> {
         let mut st = self.state.lock().unwrap();
@@ -77,7 +138,13 @@ impl Store {
     }
     pub fn cancel_queued(&self, agent_id: &str) -> anyhow::Result<usize> {
         let mut st = self.state.lock().unwrap();
-        let n = st.queues.get(agent_id).map(|q| q.len()).unwrap_or(0);
+        let cancelled_ids: Vec<String> = st.queues.get(agent_id).cloned().unwrap_or_default();
+        let n = cancelled_ids.len();
+        // Mark cancelled so they don't linger as `pending` in history/notch
+        // or resurrect after a restart.
+        for m in st.messages.iter_mut() {
+            if cancelled_ids.contains(&m.id) && m.status == "pending" { m.status = "cancelled".into(); }
+        }
         if let Some(q) = st.queues.get_mut(agent_id) { q.clear(); }
         self.save_locked(&st)?;
         Ok(n)

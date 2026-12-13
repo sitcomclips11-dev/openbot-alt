@@ -1707,6 +1707,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3785,6 +3795,7 @@ dependencies = [
  "chrono",
  "directories",
  "flate2",
+ "fs2",
  "futures-util",
  "reqwest",
  "semver",
@@ -3808,6 +3819,7 @@ dependencies = [
  "muda 0.17.2",
  "ob-core",
  "ob-stt",
+ "qrcode",
  "reqwest",
  "serde",
  "serde_json",
@@ -3866,6 +3878,7 @@ dependencies = [
  "bzip2",
  "directories",
  "futures-util",
+ "ob-stt",
  "ort",
  "reqwest",
  "serde",
@@ -4725,6 +4738,15 @@ name = "pxfm"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+dependencies = [
+ "image",
+]
 
 [[package]]
 name = "quick-error"
