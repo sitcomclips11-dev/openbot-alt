@@ -9,9 +9,9 @@ managed CLI downloads with hourly update checks, phone control — rebuilt as:
 | Piece | Upstream openbot | This project |
 |---|---|---|
 | Daemon / host | Electron main + TS backend + SQLite | **`openbotd`**: single Rust binary (axum/tokio), loopback HTTP+WS, headless/systemd |
-| Desktop GUI | Electron + SolidJS (Chromium) | **`openbot-gui`**: native Slint (native text rendering), system tray, close-to-tray, dynamic-island notch window |
+| Desktop GUI | Electron + SolidJS (Chromium) | **`openbot-gui`**: native **LVGL 9.6** (`rs_lvgl_ui` declarative layer on LVGL's SDL2 host driver; 5.8 MB release binary), dynamic-island notch + AgentDock as in-window top-layer overlays |
 | Mobile app | Expo/React Native | **Kotlin + Jetpack Compose** (`android/`), QR pairing, on-device STT |
-| Bot avatar | Bloub SVG (`@norbert_bodziony/bloub`, MIT) | Same Bloub shapes/poses/expressions ported to Rust (Slint paths) and Kotlin (Compose Canvas), layered gradients/specular for the 3D plush look |
+| Bot avatar | Bloub SVG (`@norbert_bodziony/bloub`, MIT) | Same Bloub shapes/poses/expressions ported to Rust (LVGL canvas polygons) and Kotlin (Compose Canvas), layered gradients/specular for the 3D plush look |
 | Dictation animation | — | opencode-android **DotScope** LED oscilloscope + hold-to-talk circle (ported specs) |
 | STT | cloud APIs | **Fully local**: Cohere Transcribe 2 Nano 450M (q4f16, CPU, verified) + Cohere Transcribe 2 2B (q4f16, verified on CPU; GPU via opt-in CUDA/DirectML builds) downloadable models, auto-downloaded, always-on clean-mode VAD; optional Groq Whisper-large-v3-turbo by API key |
 | TTS | cloud APIs | **Fully local, downloadable voices**: Kokoro-82M (54 voices, sherpa-onnx), Pocket TTS (Kyutai), Supertonic 3 (direct ONNX, verified live) |
@@ -24,7 +24,7 @@ managed CLI downloads with hourly update checks, phone control — rebuilt as:
 - ✅ Harness detection: env override → managed → system precedence; found OpenCode 2.5.1 + Antigravity on this machine.
 - ✅ STT model auto-download (q4f16 encoder+decoder, 373 MB) and **real local transcription on CPU**:
   `POST /api/stt/transcribe` on the JFK test wav → *"Ask not what your country can do for you. Ask what you can do for your country."* (~4 s incl. load).
-- ✅ GUI builds (Slint) with animated Bloub bot (80 fps morph/blink/gaze; **Classic** + **Felt** styles), **dark/light themes**, Dynamic Island notch (spring pill, greeting wave/flip, hover-expand, Open-chat action), AgentDock side panel (all bots as seats), system tray (close-to-tray), quickstt-style recording pill + DotScope dictation bar, new-agent dialog, message hover actions (speak/copy/retry/delete), real QR pairing, icon rail + bottom computer switcher (writes follow the selected server), and a full Settings page (Appearance / Speech-to-text / Text-to-speech / Providers / Network / About) mirroring upstream's menu organisation (see `docs/research-openbot-menus.md`). Verified side-by-side against the original OpenBot 0.88.0 app (screenshots in `target/e2e/`).
+- ✅ GUI builds (**LVGL**, ported from the earlier Slint GUI 2026-12-15) with animated Bloub bot (**Classic** + **Felt** styles, polygon canvas layers at 30 fps vs the old Slint 80 fps paths), **dark/light themes**, Dynamic Island notch pill (spring sizes, ASCII greeting cycle, hover-expand, Open-chat action) and AgentDock (all bots as seats + slide-out panel) as in-window overlays, quickstt-style recording pill + DotScope dictation traces, new-agent dialog, message hover actions (speak/copy/retry/delete), real QR pairing (LVGL qrcode widget), icon rail + bottom computer switcher (writes follow the selected server), and a full Settings page (General / Appearance / Notifications / Voice / Keyboard / App behavior / Dynamic Island / Agent dock / Updates / Local: General / Providers / Personality / Agent defaults / Storage / Network / About) mirroring upstream's menu organisation (see `docs/research-openbot-menus.md`). Verified on virtual displays (`scripts/gui-verify.sh` scenarios + `OPENBOT_GUI_SNAPSHOT` captures, interactive xdotool tests: send/Enter-send, settings toggle round-trip to the daemon, create-agent through the dialog, pair QR, dictation pill, dock panel).
 - ✅ Android: `./gradlew :app:assembleDebug` **builds** (103 MB debug APK, ONNX Runtime native libs included; CameraX QR pairing, local Cohere STT service with FLOAT16-correct decoder tensors, KeyStore-encrypted token). JVM unit tests pass; on-device run still pending (no emulator/device on the dev box).
 - ✅ TTS: Supertonic 3 direct-ONNX, Kokoro-82M (54 voices) and Pocket TTS all verified live via the provisioned sherpa-onnx runtime. All downloadable/selectable from Settings.
 - ⏳ Desktop always-on mic dictation (`--features stt-live`) needs ALSA headers on Linux (`sudo apt install libasound2-dev`).
@@ -35,6 +35,12 @@ research reports (openbot backend, animations, Cohere STT, Rust stack).
 ## Build & run (Linux x86_64 / Windows x86_64)
 
 ```bash
+# build deps for the LVGL GUI: libclang (bindgen) + SDL2 headers/lib + pkg-config
+#   Debian/Ubuntu: sudo apt install libclang-dev clang pkg-config libsdl2-dev
+#   (this dev box has no sudo: libclang was apt-downloaded to /tmp/opencode/libclang-deb;
+#    `source scripts/lvgl-env.sh` points bindgen at it)
+source scripts/lvgl-env.sh   # no-op when system libclang is installed
+
 # daemon + GUI (ob-server defaults now include ONNX STT/TTS decode)
 cargo build --workspace
 cargo build -p ob-server   # /api/stt/transcribe + Supertonic decode work out of the box
@@ -49,7 +55,7 @@ cargo build --release --workspace
 ```
 
 `openbotd` runs headless (systemd user service in `scripts/`), keeps working
-with the GUI closed (tray), checks harness updates hourly, and auto-downloads
+with the GUI closed, checks harness updates hourly, and auto-downloads
 the Cohere Nano STT model on first run (config: `~/.config/openbot-alt/config.json`).
 
 ### Networking / pairing
@@ -86,9 +92,10 @@ crates/ob-core    harness registry/detection/live-models/updates, ACP+Codex clie
 crates/ob-stt     Cohere Nano download (q4f16), mel frontend, ONNX engine (ort),
                   energy VAD + always-on clean-mode segmenter, mic capture (cpal)
 crates/ob-server  openbotd: HTTP+WS API, pairing, FIFO orchestration worker, tunnels
-crates/ob-gui     Slint GUI: Bloub bot (Classic + Felt), notch/dynamic island, AgentDock,
-                   tray, DotScope composer; design tokens in ui/theme.slint, 98 native
-                   vector icons in ui/icons.slint (Material Symbols, generated)
+crates/ob-gui     LVGL GUI (rs_lvgl_ui): Bloub bot (Classic + Felt) as canvas polygon
+                   layers, notch + AgentDock overlays, DotScope composer traces;
+                   design tokens in src/theme.rs, icons = LVGL symbol glyphs +
+                   hand-drawn canvas glyphs (src/bot.rs)
 android/          Kotlin Compose client + local STT (ONNX Runtime Android)
 docs/             research reports + protocol/state docs + networking.md
 scripts/          systemd units + install helpers + gui-verify.sh (virtual-display
@@ -99,8 +106,9 @@ scripts/          systemd units + install helpers + gui-verify.sh (virtual-displ
 
 New code: MIT (see `NOTICE`). The bot avatar geometry/poses/expressions are
 ported from `@norbert_bodziony/bloub` 0.7.0 (MIT, Jérémy Perret) with
-attribution. Desktop icons are Google Material Symbols Outlined (Apache-2.0),
-compiled to native Slint vector paths (`scripts/gen_material_icons.py`).
+attribution. Desktop icons are LVGL's built-in symbol glyphs (Font Awesome subset) plus
+hand-drawn canvas glyphs. (The earlier Slint GUI used generated Material
+Symbols vector paths; that frontend was replaced by LVGL.)
 Architecture/behaviour facts were studied from the open-source
 nightly-labs/openbot repository (Polyform Noncommercial — no code copied;
 see NOTICE). “OpenBot” is a trademark of its respective owner; this is an
