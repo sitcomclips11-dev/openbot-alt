@@ -18,6 +18,7 @@ pub struct SeatInfo {
     pub expr: String,
     pub mood: String,
     pub last_text: String,
+    pub last_ts: i64,
 }
 
 #[derive(Clone, Default)]
@@ -346,6 +347,7 @@ pub fn spawn_poll(tx: Sender<WorkerMsg>, mic: SharedMic) {
                         expr: a.get("avatar_expression").and_then(|v| v.as_str()).unwrap_or("neutre").to_string(),
                         mood: amood.to_string(),
                         last_text: amsgs.last().map(|m| m.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string()).unwrap_or_default(),
+                        last_ts: amsgs.last().and_then(|m| m.get("ts")).and_then(|v| v.as_i64()).unwrap_or(0),
                     });
                 }
 

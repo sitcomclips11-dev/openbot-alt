@@ -60,6 +60,23 @@ pub fn display_text(s: &str) -> String {
     out
 }
 
+/// Prettify a model id for display like the original: strip provider prefix,
+/// split on '-', capitalize each token ("opencode/big-pickle" -> "Big Pickle").
+pub fn pretty_model(id: &str) -> String {
+    let bare = id.rsplit('/').next().unwrap_or(id);
+    bare.split('-')
+        .map(|w| {
+            let mut cs = w.chars();
+            match cs.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + cs.as_str(),
+                None => String::new(),
+            }
+        })
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 // ---------- shared helpers ----------
 
 pub fn txt(s: impl Into<String>, font: Font, color: Color) -> View<GuiAction> {
@@ -470,11 +487,30 @@ fn sidebar_view(g: &Gui, p: &Pal) -> View<GuiAction> {
                 .map(|s| s.last_text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string())
                 .unwrap_or_default();
             let preview = if first_line.is_empty() {
-                let m = if model.is_empty() { "default model".to_string() } else { model.clone() };
-                format!("{harness} \u{2022} {m}")
+                if seat.is_some() {
+                    "No messages yet".to_string()
+                } else {
+                    let m = if model.is_empty() { "default model".to_string() } else { model.clone() };
+                    format!("{harness} \u{2022} {m}")
+                }
             } else {
                 truncate_chars(&display_text(&first_line), 44)
             };
+            let date_txt = seat
+                .and_then(|st| if st.last_ts > 0 { Some(st.last_ts) } else { None })
+                .map(|ts| {
+                    chrono::DateTime::from_timestamp(ts, 0)
+                        .map(|dt| {
+                            let local = dt.with_timezone(&chrono::Local);
+                            if local.format("%Y-%m-%d").to_string() == chrono::Local::now().format("%Y-%m-%d").to_string() {
+                                local.format("%H:%M").to_string()
+                            } else {
+                                local.format("%d %b").to_string()
+                            }
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
             let selected = g.selected_id == aid;
             let hovered = g.hover_agent.as_deref() == Some(aid.as_str());
             let layers = seat_layers(&shape, &expr, &color, Mood::Idle, 2.0, &g.bot_style());
@@ -502,6 +538,9 @@ fn sidebar_view(g: &Gui, p: &Pal) -> View<GuiAction> {
                 .scrollable(false)
                 .clickable(false),
             );
+            if !date_txt.is_empty() {
+                row_children.push(txt(date_txt, p.f10(), p.text_faint));
+            }
             if hovered || selected {
                 row_children.push(icon_btn(
                     "delete", 16, 30, p.danger, None, None,
@@ -628,7 +667,7 @@ fn sidebar_view(g: &Gui, p: &Pal) -> View<GuiAction> {
             let selected = mid == g.sel_model;
             let mut cells: Vec<View<GuiAction>> = vec![
                 icon("bolt", 13, p.warning),
-                txt_ellipsis(mid.clone(), 170, p.f12(), if selected { p.text_primary } else { p.text_secondary }).height(px(15)),
+                txt_ellipsis(pretty_model(&mid), 170, p.f12(), if selected { p.text_primary } else { p.text_secondary }).height(px(15)),
             ];
             if selected {
                 cells.push(icon("check_circle", 13, p.accent));
@@ -698,6 +737,7 @@ fn sidebar_view(g: &Gui, p: &Pal) -> View<GuiAction> {
                 .on_click(GuiAction::NewAgentOpen)
                 .child(row([icon("add", 18, p.bg_app)]).width(px(36)).height(px(36)).justify_content(FlexAlign::Center).align_items(ItemAlign::Center).scrollable(false).clickable(false)),
         ])
+        .width(percent(100))
         .gap(8)
         .scrollable(false),
         // All/Unread tabs + clear
@@ -793,6 +833,17 @@ pub fn section_label(icon_name: &str, label: &str, p: &Pal) -> View<GuiAction> {
         .clickable(false)
 }
 
+pub fn harness_ver_line(g: &Gui) -> String {
+    if let Some(h) = g.harnesses.iter().find(|h| h.get("id").and_then(|v| v.as_str()) == Some(g.sel_harness.as_str())) {
+        let v = h.get("version").and_then(|x| x.as_str()).unwrap_or("");
+        let src = h.get("source").and_then(|x| x.as_str()).unwrap_or("");
+        if !v.is_empty() {
+            return format!("{v} ({src})");
+        }
+    }
+    if g.sel_model.is_empty() { "harness default model".into() } else { "current model".into() }
+}
+
 pub fn server_list(g: &Gui) -> Vec<(String, String, bool, &'static str)> {
     let local = format!("http://127.0.0.1:{}", ob_core::protocol::DEFAULT_PORT);
     let mut v: Vec<(String, String, bool, &'static str)> = vec![(
@@ -828,7 +879,7 @@ fn chat_header(g: &Gui, p: &Pal) -> View<GuiAction> {
     let model_text = if g.sel_model.is_empty() {
         if g.sel_harness.is_empty() { "Default model".to_string() } else { format!("{} default", g.sel_harness) }
     } else {
-        g.sel_model.clone()
+        pretty_model(&g.sel_model)
     };
     let conn_text = if g.cf_running {
         "Cloudflare - online".to_string()
@@ -839,7 +890,7 @@ fn chat_header(g: &Gui, p: &Pal) -> View<GuiAction> {
     } else {
         "Local only".to_string()
     };
-    let bot_click = bot_canvas(&g.bot_layers, 52)
+    let bot_click = bot_canvas(&g.bot_layers, 44)
         .on_click(GuiAction::BotClicked);
     column([
         row([
@@ -880,32 +931,28 @@ fn chat_header(g: &Gui, p: &Pal) -> View<GuiAction> {
             .on_click(GuiAction::ModelMenuToggle),
             icon_btn("keep", 16, 32, if g.pinned { p.accent } else { p.text_muted }, None, if g.pinned { Some(p.bg_active) } else { None }, GuiAction::PinToggle, "hdr-pin", p),
             icon_btn("dock_to_right", 16, 32, if g.sidebar_open { p.text_secondary } else { p.text_faint }, None, if g.sidebar_open { Some(p.bg_active) } else { None }, GuiAction::SidebarToggle, "hdr-layout", p),
-            row([
-                icon(if g.cf_running || !g.cf_url.is_empty() { "cloud_done" } else { "cloud_off" }, 15, if g.cf_running { p.success } else { p.text_muted }),
-                txt(conn_text, p.f12(), p.text_secondary),
-            ])
-            .width(px(250))
+            row([icon(if g.cf_running || !g.cf_url.is_empty() { "cloud_done" } else { "cloud_off" }, 15, if g.cf_running { p.success } else { p.text_muted })])
+            .width(px(30))
             .height(px(30))
-            .padding_left(10)
-            .padding_right(10)
-            .gap(7)
             .radius(15)
             .background(p.bg_card)
             .border(p.border_subtle, 1)
+            .justify_content(FlexAlign::Center)
             .align_items(ItemAlign::Center)
             .scrollable(false)
             .on_click(GuiAction::OpenSettingsSection("network")),
             action_btn("Pair device", Some("qr_code_scanner"), false, false, true, GuiAction::PairToggle, "hdr-pair", p),
         ])
+        .width(percent(100))
         .padding_left(16)
         .padding_right(16)
         .gap(12)
         .align_items(ItemAlign::Center)
-        .height(px(71))
+        .height(px(59))
         .scrollable(false),
         divider(p),
     ])
-    .height(px(72))
+    .height(px(60))
     .width(percent(100))
     .background(p.bg_surface)
     .scrollable(false)
@@ -1025,6 +1072,8 @@ fn composer_view(g: &Gui, p: &Pal) -> View<GuiAction> {
         .grow(1)
         .height(px(42))
         .background(p.bg_card)
+        .border(p.bg_card, 0)
+        .radius(0)
         .padding_left(6)
         .padding_top(10)
         .font(p.f14())
@@ -1061,25 +1110,6 @@ fn composer_view(g: &Gui, p: &Pal) -> View<GuiAction> {
         .align_items(ItemAlign::Center)
         .width(percent(100))
         .scrollable(false),
-    );
-    parts.push(
-        row([
-            icon("graphic_eq", 12, p.text_faint),
-            txt(
-                if g.dict_listening {
-                    "Listening... clean mode always-on - local Cohere STT".to_string()
-                } else {
-                    "Dictation: local Cohere Transcribe - tap mic".to_string()
-                },
-                p.f10(), p.text_faint,
-            ),
-        ])
-        .gap(5)
-        .justify_content(FlexAlign::Center)
-        .align_items(ItemAlign::Center)
-        .width(percent(100))
-        .scrollable(false)
-        .clickable(false),
     );
     column(parts)
         .width(percent(100))
@@ -1314,9 +1344,11 @@ fn dock_view(g: &Gui, p: &Pal) -> View<GuiAction> {
 }
 
 fn model_menu_view(g: &Gui, p: &Pal) -> View<GuiAction> {
+    let mq = g.model_query.to_lowercase();
     let rows: Vec<View<GuiAction>> = g
         .models
         .iter()
+        .filter(|m| mq.is_empty() || m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().contains(&mq))
         .map(|m| {
             let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let is_free = m.get("is_free").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1332,7 +1364,7 @@ fn model_menu_view(g: &Gui, p: &Pal) -> View<GuiAction> {
                     } else {
                         container().width(px(15)).height(px(15)).scrollable(false).clickable(false)
                     }),
-                txt_ellipsis(mid.clone(), 200, p.f12(), p.text_primary),
+                txt_ellipsis(pretty_model(&mid), 178, p.f12(), p.text_primary),
             ];
             if is_free {
                 cells.push(chip("Free", p.success, p));
@@ -1351,6 +1383,9 @@ fn model_menu_view(g: &Gui, p: &Pal) -> View<GuiAction> {
         })
         .collect();
     let mut list = rows;
+    if list.is_empty() && !g.model_query.is_empty() {
+        list.push(txt_wrap("No models match your search.".to_string(), 280, p.f12(), p.text_faint));
+    }
     if g.models.is_empty() {
         list.push(txt_wrap("No live models for this harness yet - use the list icon in Providers.".to_string(), 280, p.f12(), p.text_faint));
     }
@@ -1359,7 +1394,7 @@ fn model_menu_view(g: &Gui, p: &Pal) -> View<GuiAction> {
             icon("bolt", 17, p.accent),
             column([
                 txt(if g.sel_harness.is_empty() { "Harness".into() } else { g.sel_harness.clone() }, p.f12(), p.text_primary),
-                txt(if g.sel_model.is_empty() { "harness default model".to_string() } else { "current model".to_string() }, p.f12(), p.text_faint),
+                txt(harness_ver_line(g), p.f12(), p.text_faint),
             ])
             .gap(0)
             .scrollable(false)
@@ -1367,8 +1402,10 @@ fn model_menu_view(g: &Gui, p: &Pal) -> View<GuiAction> {
         ])
         .gap(8)
         .align_items(ItemAlign::Center)
+        .width(percent(100))
         .scrollable(false)
         .clickable(false),
+        input_field(&g.model_query, "Search models", 34, "model-search", GuiAction::ModelQuery, p).width(percent(100)),
         column(list).height(px(252)).width(percent(100)).gap(2).scrollable(true),
     ])
     .floating(true)
@@ -1401,10 +1438,12 @@ fn popover_item(label: &str, icon_name: &str, action: GuiAction, key: &'static s
 fn more_popover(g: &Gui, p: &Pal) -> View<GuiAction> {
     let _ = g;
     column([
-        popover_item("New agent", "add", GuiAction::MoreItem("new-agent"), "more-new", p),
-        popover_item("Pair device", "qr_code_scanner", GuiAction::MoreItem("pair"), "more-pair", p),
-        popover_item("Toggle dictation", "mic", GuiAction::MoreItem("dictation"), "more-dict", p),
-        popover_item("Settings", "settings", GuiAction::MoreItem("settings"), "more-settings", p),
+        popover_item("Dashboard", "chat", GuiAction::MoreItem("dashboard"), "more-dash", p),
+        popover_item("Workflows", "hub", GuiAction::MoreItem("workflows"), "more-workflows", p),
+        popover_item("Threads", "list", GuiAction::MoreItem("threads"), "more-threads", p),
+        popover_item("Usage", "monitoring", GuiAction::MoreItem("usage"), "more-usage", p),
+        popover_item("Library", "folder", GuiAction::MoreItem("library"), "more-library", p),
+        popover_item("Providers", "bolt", GuiAction::MoreItem("providers"), "more-providers", p),
     ])
     .floating(true)
     .align(Align::CenterLeft)
@@ -1451,43 +1490,41 @@ pub const SHAPES: [&'static str; 14] = [
     "goutte", "carre", "losange", "pentagone", "fantome", "meduse", "poulpe",
 ];
 
-fn shape_chip(s: &'static str, selected: bool, action: GuiAction, p: &Pal) -> View<GuiAction> {
-    row([txt(s.to_string(), p.f12(), p.text_secondary)])
-        .width(px(76))
-        .height(px(28))
-        .radius(9)
-        .background(if selected { p.bg_active } else { p.bg_card })
-        .border(if selected { p.accent } else { p.border_subtle }, 1)
-        .justify_content(FlexAlign::Center)
-        .align_items(ItemAlign::Center)
-        .scrollable(false)
-        .on_click(action)
-}
 
 fn new_agent_dialog(g: &Gui, p: &Pal) -> View<GuiAction> {
+    // Mirrors the original creation page: centred column, big bot preview,
+    // colour swatches, shape mini-icons, name/instructions, model row,
+    // white Create button, suggestions.
     let preview = seat_layers(g.na_shape, "neutre", &g.na_color, Mood::Idle, 2.0, &g.bot_style());
     let swatches: Vec<View<GuiAction>> = SHAPE_COLORS
         .iter()
         .map(|c| {
             container()
-                .width(px(28))
-                .height(px(28))
-                .radius(14)
+                .width(px(26))
+                .height(px(26))
+                .radius(13)
                 .background(crate::theme::hex_color(c))
                 .border(if g.na_color == *c { p.white } else { crate::theme::hex_color(c) }, 2)
                 .scrollable(false)
                 .on_click(GuiAction::NaColor(c.to_string()))
         })
         .collect();
-    let shape_rows: Vec<View<GuiAction>> = SHAPES
-        .chunks(7)
-        .map(|chunk| {
-            row(chunk.iter().map(|s| shape_chip(s, g.na_shape == *s, GuiAction::NaShape(s), p)).collect::<Vec<_>>())
-                .width(percent(100))
-                .gap(5)
-                .justify_content(FlexAlign::Center)
+    let shape_cells: Vec<View<GuiAction>> = SHAPES
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let col = SHAPE_COLORS[i % SHAPE_COLORS.len()];
+            let layers = seat_layers(s, "neutre", col, Mood::Idle, 2.0, &g.bot_style());
+            let selected = g.na_shape == *s;
+            container()
+                .width(px(34))
+                .height(px(34))
+                .radius(9)
+                .background(if selected { p.bg_active } else { p.bg_card })
+                .border(if selected { p.accent } else { p.border_subtle }, 1)
                 .scrollable(false)
-                .clickable(false)
+                .on_click(GuiAction::NaShape(s))
+                .child(bot_canvas(&layers, 28).clickable(false))
         })
         .collect();
     let sugs: [(&str, &str, &str, &str); 3] = [
@@ -1508,7 +1545,13 @@ fn new_agent_dialog(g: &Gui, p: &Pal) -> View<GuiAction> {
                     .child(bot_canvas(&layers, 36).clickable(false)),
                 column([
                     txt(name.to_string(), p.f12(), p.text_primary),
-                    txt_wrap(desc.to_string(), 150, p.f12(), p.text_muted),
+                    rs_lvgl_ui::label(desc.to_string())
+                        .font(p.f12())
+                        .text_color(p.text_muted)
+                        .width(percent(100))
+                        .text_overflow(TextOverflow::Wrap)
+                        .scrollable(false)
+                        .clickable(false),
                 ])
                 .grow(1)
                 .gap(2)
@@ -1529,106 +1572,142 @@ fn new_agent_dialog(g: &Gui, p: &Pal) -> View<GuiAction> {
         .collect();
 
     let ids = g.harness_ids();
+    let create_btn = row([icon("add", 15, p.bg_app), txt("Create agent", p.f12(), p.bg_app)])
+        .height(px(36))
+        .padding_left(16)
+        .padding_right(16)
+        .gap(6)
+        .radius(10)
+        .background(p.text_primary)
+        .justify_content(FlexAlign::Center)
+        .align_items(ItemAlign::Center)
+        .scrollable(false)
+        .on_click(GuiAction::CreateAgentSubmit);
     let card_inner = column([
         row([
             txt("New agent", p.f16(), p.text_primary).grow(1),
-            icon_btn("close", 16, 32, p.text_muted, None, None, GuiAction::NewAgentClose, "na-close-x", p),
+            txt("Cancel", p.f12(), p.link)
+                .clickable(true)
+                .on_click(GuiAction::NewAgentClose),
         ])
         .width(percent(100))
         .align_items(ItemAlign::Center)
         .scrollable(false),
-        row([
-            bot_canvas(&preview, 76).clickable(false),
-            column([
-                row(swatches).gap(6).flex_wrap(true).scrollable(false).clickable(false),
-            ])
-            .grow(1)
+        row([bot_canvas(&preview, 84).clickable(false)])
+            .width(percent(100))
+            .justify_content(FlexAlign::Center)
             .scrollable(false)
             .clickable(false),
+        row([
+            row(swatches)
+                .width(px(310))
+                .flex_wrap(true)
+                .gap(7)
+                .scrollable(false)
+                .clickable(false),
         ])
         .width(percent(100))
-        .gap(14)
-        .align_items(ItemAlign::Center)
-        .scrollable(false),
-        column(shape_rows).height(px(64)).width(percent(100)).gap(5).scrollable(false).clickable(false),
-        row([
-            txt("Name", p.f12(), p.text_secondary),
-            txt("*", p.f12(), p.danger),
-        ])
-        .gap(3)
+        .justify_content(FlexAlign::Center)
         .scrollable(false)
         .clickable(false),
-        textarea(g.na_name.clone())
-            .key(Key::Named("na-name"))
-            .height(px(40))
+        row(shape_cells)
             .width(percent(100))
-            .background(p.bg_input)
-            .border(p.border_subtle, 1)
-            .radius(10)
-            .padding_left(12)
-            .padding_top(10)
-            .font(p.f14())
-            .text_color(p.text_primary)
-            .on_text_changed(|t| GuiAction::NaName(t.to_string()))
-            .on_key(|k| {
-                if k == rs_lvgl::input_device::key::ESC {
-                    GuiAction::NewAgentClose
-                } else if k == rs_lvgl::input_device::key::ENTER {
-                    GuiAction::CreateAgentSubmit
-                } else {
-                    GuiAction::Noop
-                }
-            }),
-        txt("What should this agent help with?", p.f12(), p.text_secondary),
-        textarea(g.na_instr.clone())
-            .key(Key::Named("na-instr"))
-            .placeholder("Plan trips, compare options, or help with everyday work.".to_string())
-            .multiline()
-            .height(px(62))
-            .width(percent(100))
-            .background(p.bg_input)
-            .border(p.border_subtle, 1)
-            .radius(10)
-            .padding(10)
-            .font(p.f12())
-            .text_color(p.text_primary)
-            .on_text_changed(|t| GuiAction::NaInstr(t.to_string())),
-        row([
-            column([
-                txt("HARNESS", p.f10(), p.text_faint),
-                dropdown(ids.clone(), g.na_harness_idx)
-                    .key(Key::Named("na-harness"))
-                    .height(px(40))
-                    .width(percent(100))
-                    .on_value_changed(|v| GuiAction::NaHarnessIdx(v.max(0) as u32)),
+            .justify_content(FlexAlign::Center)
+            .flex_wrap(true)
+            .gap(6)
+            .scrollable(false)
+            .clickable(false),
+        column([
+            row([
+                txt("Name", p.f12(), p.text_secondary),
+                txt("*", p.f12(), p.danger),
             ])
-            .grow(1)
-            .gap(4)
-            .scrollable(false),
-            column([
-                txt("MODEL - BLANK = DEFAULT", p.f10(), p.text_faint),
-                input_field(&g.na_model, "", 40, "na-model", GuiAction::NaModel, p).width(percent(100)),
-            ])
-            .grow(1)
-            .gap(4)
-            .scrollable(false),
+            .gap(3)
+            .scrollable(false)
+            .clickable(false),
+            textarea(g.na_name.clone())
+                .key(Key::Named("na-name"))
+                .height(px(40))
+                .width(percent(100))
+                .background(p.bg_input)
+                .border(p.border_subtle, 1)
+                .radius(10)
+                .padding_left(12)
+                .padding_top(10)
+                .font(p.f14())
+                .text_color(p.text_primary)
+                .on_text_changed(|t| GuiAction::NaName(t.to_string()))
+                .on_key(|k| {
+                    if k == rs_lvgl::input_device::key::ESC {
+                        GuiAction::NewAgentClose
+                    } else if k == rs_lvgl::input_device::key::ENTER {
+                        GuiAction::CreateAgentSubmit
+                    } else {
+                        GuiAction::Noop
+                    }
+                }),
         ])
         .width(percent(100))
-        .gap(10)
+        .gap(6)
         .scrollable(false),
-        txt("Suggestions", p.f12(), p.text_muted),
-        row(sug_cards).width(percent(100)).gap(10).scrollable(false),
-        row([
-            container().grow(1).scrollable(false).clickable(false),
-            action_btn("Cancel", None, false, false, true, GuiAction::NewAgentClose, "na-cancel", p),
-            action_btn("Create agent", Some("add"), true, false, true, GuiAction::CreateAgentSubmit, "na-create", p),
+        column([
+            txt("What should this agent help with?", p.f12(), p.text_secondary),
+            textarea(g.na_instr.clone())
+                .key(Key::Named("na-instr"))
+                .placeholder("Plan trips, compare options, or help with everyday work.".to_string())
+                .multiline()
+                .height(px(62))
+                .width(percent(100))
+                .background(p.bg_input)
+                .border(p.border_subtle, 1)
+                .radius(10)
+                .padding(10)
+                .font(p.f12())
+                .text_color(p.text_primary)
+                .on_text_changed(|t| GuiAction::NaInstr(t.to_string())),
+        ])
+        .width(percent(100))
+        .gap(6)
+        .scrollable(false),
+        column([
+            row([
+                txt("Harness", p.f12(), p.text_secondary).width(px(90)),
+                if ids.is_empty() {
+                    txt("No harnesses detected yet.", p.f12(), p.text_muted)
+                } else {
+                    dropdown(ids.clone(), g.na_harness_idx.min(ids.len() as u32 - 1))
+                        .key(Key::Named("na-harness"))
+                        .height(px(38))
+                        .grow(1)
+                        .on_value_changed(|v| GuiAction::NaHarnessIdx(v.max(0) as u32))
+                },
+            ])
+            .width(percent(100))
+            .gap(10)
+            .align_items(ItemAlign::Center)
+            .scrollable(false),
+            row([
+                txt("Model", p.f12(), p.text_secondary).width(px(90)),
+                input_field(&g.na_model, "Blank = harness default", 38, "na-model", GuiAction::NaModel, p).grow(1),
+            ])
+            .width(percent(100))
+            .gap(10)
+            .align_items(ItemAlign::Center)
+            .scrollable(false),
         ])
         .width(percent(100))
         .gap(8)
         .scrollable(false),
+        row([create_btn])
+            .width(percent(100))
+            .justify_content(FlexAlign::Center)
+            .scrollable(false)
+            .clickable(false),
+        txt("Suggestions", p.f12(), p.text_muted),
+        row(sug_cards).width(percent(100)).gap(10).scrollable(false),
     ])
     .width(px(640))
-    .padding(20)
+    .padding(24)
     .gap(12)
     .radius(16)
     .background(p.bg_surface)

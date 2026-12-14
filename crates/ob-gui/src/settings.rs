@@ -102,6 +102,7 @@ pub fn settings_page(g: &Gui, p: &Pal) -> View<GuiAction> {
         });
     let mut nav_children: Vec<View<GuiAction>> = vec![
         row([icon("search", 15, p.text_faint), search])
+            .width(percent(100))
             .height(px(36))
             .gap(6)
             .align_items(ItemAlign::Center)
@@ -222,15 +223,15 @@ fn section_content(g: &Gui, p: &Pal) -> View<GuiAction> {
             big_title("General", p),
             group_label("Conversations", p),
             rows_card(vec![
-                set_row("Send shortcut", "Choose the keys that send a message on this device.",
+                set_row("Send shortcut", "Choose the keys that send a message on this device and browser.",
                     segmented(&["Enter to send", "Ctrl+Enter to send"], if g.set_str("send_shortcut", "enter") == "ctrl-enter" { 1 } else { 0 },
                         &[GuiAction::SettingsSetStr("send_shortcut", "enter".into()), GuiAction::SettingsSetStr("send_shortcut", "ctrl-enter".into())], 300, p), p),
-                set_row("Sort chats", "Choose how the sidebar sorts agents on this device.",
+                set_row("Sort chats", "Choose how the sidebar sorts chats on this device. Manual and Recent activity turn off the Unread group.",
                     segmented(&["Unread in a group", "Recent activity", "Manual"],
                         match g.set_str("sort_chats", "unread").as_str() { "recent" => 1, "manual" => 2, _ => 0 },
                         &[GuiAction::SettingsSetStr("sort_chats", "unread".into()), GuiAction::SettingsSetStr("sort_chats", "recent".into()), GuiAction::SettingsSetStr("sort_chats", "manual".into())], 340, p), p),
-                toggle_row("Show agent steps", "Show the working/queued/failed state of each turn by default on this device.", "show_steps", g.set_bool("show_steps", true), p),
-                toggle_row("Compact message actions", "Show the actions beside a message on hover. When this is off, every action shows under each message.", "compact_actions", g.set_bool("compact_actions", true), p),
+                toggle_row("Show agent steps", "Open the thinking, tool steps and memory changes of each turn by default on this device and browser.", "show_steps", g.set_bool("show_steps", true), p),
+                toggle_row("Compact message actions", "Show React, Reply and More beside a message, and the time between messages. When this is off, every action and the time show under each message.", "compact_actions", g.set_bool("compact_actions", true), p),
             ], p),
         ], p),
         "notifications" => section_shell(vec![

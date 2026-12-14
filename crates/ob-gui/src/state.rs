@@ -33,6 +33,8 @@ pub enum GuiAction {
     SettingsQuery(String),
     SettingsSearchSubmit,
     AgentSelected(String),
+    CycleAgent,
+    ModelQuery(String),
     SelectAndChat(String),
     ThreadsMic,
     AgentDeleted(String),
@@ -280,6 +282,7 @@ pub struct Gui {
     pub scroll_applied: i32,
     pub hover_msg: Option<String>,
     pub hover_agent: Option<String>,
+    pub model_query: String,
     // new-agent dialog
     pub na_open: bool,
     pub na_name: String,
@@ -335,6 +338,7 @@ impl Gui {
             last_msg_key: String::new(), scroll_seq: 0, scroll_applied: 0,
             hover_msg: None,
             hover_agent: None,
+            model_query: String::new(),
             na_open: false, na_name: String::new(), na_instr: String::new(), na_model: String::new(),
             na_harness_idx: 0, na_color: "#e5484d".into(), na_shape: "cercle",
             bot: BotAnim::new(), bot_layers: BotLayers::default(), bot_t_quant: -1.0,
@@ -528,6 +532,15 @@ impl App for Gui {
                 }
             }
             GuiAction::AgentSelected(id) => { persist_selected_agent(&id); }
+            GuiAction::CycleAgent => {
+                if !self.agents.is_empty() {
+                    let ids: Vec<String> = self.agents.iter().map(|a| a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string()).collect();
+                    let cur = ids.iter().position(|i| i == &self.selected_id).unwrap_or(0);
+                    let next = ids[(cur + 1) % ids.len()].clone();
+                    persist_selected_agent(&next);
+                }
+            }
+            GuiAction::ModelQuery(q) => { self.model_query = q; }
             GuiAction::SelectAndChat(id) => { persist_selected_agent(&id); self.page = "chat"; }
             GuiAction::ThreadsMic => { self.dict_listening = true; self.page = "chat"; }
             GuiAction::AgentDeleted(id) => {
@@ -577,12 +590,19 @@ impl App for Gui {
             GuiAction::RailMoreToggle => { self.rail_more_open = !self.rail_more_open; self.help_open = false; }
             GuiAction::HelpToggle => { self.help_open = !self.help_open; self.rail_more_open = false; }
             GuiAction::MoreItem(item) => {
+                // destinations mirror the original rail "..." menu
                 self.rail_more_open = false;
                 match item {
-                    "new-agent" => { self.open_new_agent(); }
-                    "pair" => { self.pair_open = !self.pair_open; if self.pair_open { spawn_pair(self.tx.clone()); } }
-                    "dictation" => { self.dict_listening = true; }
-                    "settings" => { self.page = "settings"; }
+                    "dashboard" => { self.page = "chat"; }
+                    "workflows" => { self.page = "workflows"; }
+                    "threads" => { self.page = "threads"; }
+                    "usage" => { self.page = "usage"; }
+                    "library" => { self.page = "files"; }
+                    "providers" => {
+                        self.page = "settings";
+                        self.settings_mode = "local";
+                        self.settings_section = "providers";
+                    }
                     _ => {}
                 }
             }

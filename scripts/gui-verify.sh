@@ -98,7 +98,7 @@ case "$SCEN" in
     click 1195 $((WH-55)); sleep 1.2; shot verify-dictation ;;
   pair)
     launch
-    click 1115 25; sleep 2; shot verify-pair ;;
+    click 1200 25; sleep 2; shot verify-pair ;;
   dialog)
     launch
     click 95 35; sleep 1; shot verify-dialog ;;
