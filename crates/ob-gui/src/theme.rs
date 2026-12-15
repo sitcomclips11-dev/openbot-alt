@@ -41,30 +41,31 @@ pub struct Pal {
 
 impl Pal {
     pub fn new(dark: bool) -> Self {
+        // Neutral black/grey palette matching the original app (no blue cast).
         if dark {
             Self {
                 dark,
-                bg_app: rgb(0x0d0d11), bg_rail: rgb(0x09090d), bg_sidebar: rgb(0x121218),
-                bg_surface: rgb(0x16161d), bg_card: rgb(0x1b1b23), bg_input: rgb(0x1f1f28),
-                bg_hover: rgb(0x23232e), bg_active: rgb(0x2a2a36),
-                border_subtle: rgb(0x26262e), border_strong: rgb(0x3a3a46),
-                text_primary: rgb(0xf2f2f5), text_secondary: rgb(0xc9c9d4),
-                text_muted: rgb(0x9a9aa6), text_faint: rgb(0x6d6d7a),
+                bg_app: rgb(0x0a0a0a), bg_rail: rgb(0x070707), bg_sidebar: rgb(0x101010),
+                bg_surface: rgb(0x131313), bg_card: rgb(0x181818), bg_input: rgb(0x1e1e1e),
+                bg_hover: rgb(0x262626), bg_active: rgb(0x2e2e2e),
+                border_subtle: rgb(0x232323), border_strong: rgb(0x3a3a3a),
+                text_primary: rgb(0xf5f5f5), text_secondary: rgb(0xc6c6c6),
+                text_muted: rgb(0x9a9a9a), text_faint: rgb(0x707070),
                 accent: rgb(0x8b5cf6), accent_strong: rgb(0x7c3aed),
-                link: rgb(0x7dd3fc), success: rgb(0x3ecf8e), warning: rgb(0xf0b429),
+                link: rgb(0x5ea9ff), success: rgb(0x34c98e), warning: rgb(0xf0b429),
                 danger: rgb(0xe5484d), orange: rgb(0xf08a24),
-                user_bubble: rgb(0x2b4c7e), user_label: rgb(0xbcd7ff),
+                user_bubble: rgb(0x2b4c7e), user_label: rgb(0xc8c8c8),
                 white: rgb(0xffffff), black: rgb(0x101014),
             }
         } else {
             Self {
                 dark,
-                bg_app: rgb(0xf4f4f7), bg_rail: rgb(0xececf1), bg_sidebar: rgb(0xffffff),
-                bg_surface: rgb(0xffffff), bg_card: rgb(0xffffff), bg_input: rgb(0xececf1),
-                bg_hover: rgb(0xe4e4ec), bg_active: rgb(0xd9d9e6),
-                border_subtle: rgb(0xdcdce4), border_strong: rgb(0xb9b9c6),
-                text_primary: rgb(0x17171c), text_secondary: rgb(0x3d3d47),
-                text_muted: rgb(0x6a6a76), text_faint: rgb(0x9a9aa6),
+                bg_app: rgb(0xf5f5f5), bg_rail: rgb(0xececec), bg_sidebar: rgb(0xffffff),
+                bg_surface: rgb(0xffffff), bg_card: rgb(0xffffff), bg_input: rgb(0xececec),
+                bg_hover: rgb(0xe2e2e2), bg_active: rgb(0xd8d8d8),
+                border_subtle: rgb(0xe0e0e0), border_strong: rgb(0xbdbdbd),
+                text_primary: rgb(0x171717), text_secondary: rgb(0x3d3d3d),
+                text_muted: rgb(0x6a6a6a), text_faint: rgb(0x9a9a9a),
                 accent: rgb(0x8b5cf6), accent_strong: rgb(0x7c3aed),
                 link: rgb(0x0284c7), success: rgb(0x15945c), warning: rgb(0xb97d0a),
                 danger: rgb(0xd92d20), orange: rgb(0xf08a24),
@@ -82,21 +83,60 @@ impl Pal {
         t.muted = self.text_muted;
         t.accent = self.accent;
         t.danger = self.danger;
-        t.body_font = Font::montserrat_14();
-        t.title_font = Font::montserrat_20();
+        t.body_font = font_at(14, false, Font::montserrat_14());
+        t.title_font = font_at(20, true, Font::montserrat_20());
         t
     }
 
     /// Font helpers (Montserrat sizes enabled in Cargo features).
-    pub fn f10(&self) -> Font { Font::montserrat_10() }
-    pub fn f12(&self) -> Font { Font::montserrat_12() }
-    pub fn f14(&self) -> Font { Font::montserrat_14() }
-    pub fn f16(&self) -> Font { Font::montserrat_16() }
-    pub fn f18(&self) -> Font { Font::montserrat_18() }
-    pub fn f20(&self) -> Font { Font::montserrat_20() }
-    pub fn f24(&self) -> Font { Font::montserrat_24() }
-    pub fn f28(&self) -> Font { Font::montserrat_28() }
-    pub fn f32(&self) -> Font { Font::montserrat_32() }
+    pub fn f10(&self) -> Font { font_at(10, false, Font::montserrat_10()) }
+    pub fn f12(&self) -> Font { font_at(12, false, Font::montserrat_12()) }
+    pub fn f14(&self) -> Font { font_at(14, false, Font::montserrat_14()) }
+    pub fn f16(&self) -> Font { font_at(16, false, Font::montserrat_16()) }
+    pub fn f18(&self) -> Font { font_at(18, false, Font::montserrat_18()) }
+    pub fn f20(&self) -> Font { font_at(20, true, Font::montserrat_20()) }
+    pub fn f24(&self) -> Font { font_at(24, true, Font::montserrat_24()) }
+    pub fn f28(&self) -> Font { font_at(28, true, Font::montserrat_28()) }
+    pub fn f32(&self) -> Font { font_at(32, true, Font::montserrat_32()) }
+}
+
+
+// ---- TTF fonts (TinyTTF + Liberation Sans, SIL OFL — see assets/fonts/) ----
+// Created lazily on the UI thread; cached per size/weight. Falls back to
+// the vendored Montserrat bitmaps if TinyTTF creation fails.
+const FONT_REG: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Regular.ttf");
+const FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Bold.ttf");
+
+fn ttf_font(size: i32, bold: bool) -> Option<Font> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static TTF_CACHE: RefCell<HashMap<(bool, i32), Font>> = RefCell::new(HashMap::new());
+    }
+    TTF_CACHE.with(|c| {
+        let mut guard = c.borrow_mut();
+        if let Some(f) = guard.get(&(bold, size)) {
+            return Some(*f);
+        }
+        let data = if bold { FONT_BOLD } else { FONT_REG };
+        let raw = unsafe {
+            rs_lvgl_sys::lv_tiny_ttf_create_data(
+                data.as_ptr() as *const std::ffi::c_void,
+                data.len(),
+                size,
+            )
+        };
+        if raw.is_null() {
+            return None;
+        }
+        let f = unsafe { Font::from_raw(raw as *const rs_lvgl_sys::lv_font_t) };
+        guard.insert((bold, size), f);
+        Some(f)
+    })
+}
+
+fn font_at(size: i32, bold: bool, fallback: Font) -> Font {
+    ttf_font(size, bold).unwrap_or(fallback)
 }
 
 pub fn hex_rgb(hex: &str) -> (u8, u8, u8) {

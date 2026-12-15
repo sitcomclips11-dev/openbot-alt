@@ -297,14 +297,32 @@ pub fn seat_layers(shape: &str, expr_id: &str, color_hex: &str, mood: Mood, t: f
 
 // ---------- canvas painting ----------
 
+fn point_in_poly(x: f64, y: f64, pts: &[(f64, f64)]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = pts[i];
+        let (xj, yj) = pts[j];
+        if (yi > y) != (yj > y) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Anti-aliased polygon fill: scanline spans for interiors (run-length
+/// Rects) plus 2x2-subsampled coverage Pixels on span edges.
 fn fill_poly(cmds: &mut Vec<DrawCommand>, pts: &[(f64, f64)], color: Color, opacity: u8, scale: f64) {
     if pts.len() < 3 || opacity == 0 { return; }
     let ymin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min) * scale;
     let ymax = pts.iter().map(|p| p.1).fold(f64::MIN, f64::max) * scale;
     let n = pts.len();
     let mut y = ymin.ceil() as i32;
-    while (y as f64) <= ymax {
-        let yf = y as f64 / scale;
+    let y_end = ymax.floor() as i32;
+    while y <= y_end {
+        let yf = (y as f64 + 0.5) / scale;
         let mut xs: Vec<f64> = Vec::with_capacity(8);
         for i in 0..n {
             let (x1, y1) = pts[i];
@@ -315,21 +333,49 @@ fn fill_poly(cmds: &mut Vec<DrawCommand>, pts: &[(f64, f64)], color: Color, opac
         }
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         for pair in xs.chunks(2) {
-            if pair.len() == 2 {
-                let x0 = (pair[0] * scale).ceil() as i16;
-                let x1 = (pair[1] * scale).floor() as i16;
-                if x1 >= x0 {
-                    cmds.push(DrawCommand::Rect {
-                        x: x0,
-                        y: y as i16,
-                        width: (x1 - x0 + 1) as u16,
-                        height: 1,
-                        radius: 0,
+            if pair.len() != 2 { continue; }
+            let x0 = pair[0] * scale;
+            let x1 = pair[1] * scale;
+            let p_start = x0.floor() as i32;
+            let p_end = x1.floor() as i32;
+            let mut run: Option<i32> = None;
+            let mut flush = |cmds: &mut Vec<DrawCommand>, run: &mut Option<i32>, upto: i32| {
+                if let Some(r0) = run.take() {
+                    if upto > r0 {
+                        cmds.push(DrawCommand::Rect {
+                            x: r0 as i16, y: y as i16,
+                            width: (upto - r0) as u16, height: 1, radius: 0,
+                            color, opacity,
+                        });
+                    }
+                }
+            };
+            for px in p_start..=p_end {
+                // fully inside this span at all sub-rows? (interior fast path)
+                let full = (px as f64) >= x0 && (px as f64 + 1.0) <= x1;
+                if full {
+                    if run.is_none() { run = Some(px); }
+                    continue;
+                }
+                flush(cmds, &mut run, px);
+                // 2x2 subsample coverage for edge pixels
+                let mut cov = 0u32;
+                for sy in [0.25f64, 0.75] {
+                    for sx in [0.25f64, 0.75] {
+                        let gx = (px as f64 + sx) / scale;
+                        let gy = (y as f64 + sy) / scale;
+                        if point_in_poly(gx, gy, pts) { cov += 1; }
+                    }
+                }
+                if cov > 0 {
+                    cmds.push(DrawCommand::Pixel {
+                        x: px.max(0) as u16, y: y.max(0) as u16,
                         color,
-                        opacity,
+                        opacity: ((opacity as u32 * cov + 2) / 4) as u8,
                     });
                 }
             }
+            flush(cmds, &mut run, p_end + 1);
         }
         y += 1;
     }
@@ -479,7 +525,289 @@ pub fn scope_frame(scope: &DotScope, t: f64, width: u16, height: u16) -> LvCanva
 /// built-in LVGL FontAwesome symbol set embedded in Montserrat; the rest
 /// are tiny canvas drawings (24-unit box). Names mirror the old Slint
 /// Material icon names so views stay readable.
+
+// ---------- Material Symbols native rendering (supersampled) ----------
+
+/// Parse an absolute SVG path (960 grid) into flattened contours.
+fn parse_path(d: &str) -> Vec<Vec<(f32, f32)>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Cmd { M, L, H, V, C, S, Q, T, A, Z }
+    let mut contours: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut cur: Vec<(f32, f32)> = Vec::new();
+    let bytes = d.as_bytes();
+    let mut i = 0usize;
+    let mut cmd = Cmd::M;
+    let mut rel = false;
+    let mut pos = (0f32, 0f32);
+    let mut start = (0f32, 0f32);
+    let mut prev_c2: Option<(f32, f32)> = None;
+    let mut prev_q: Option<(f32, f32)> = None;
+    let read_num = |bytes: &[u8], i: &mut usize| -> Option<f32> {
+        while *i < bytes.len() && (bytes[*i] == b' ' || bytes[*i] == b',') { *i += 1; }
+        if *i >= bytes.len() { return None; }
+        let s0 = *i;
+        if bytes[*i] == b'-' || bytes[*i] == b'+' { *i += 1; }
+        while *i < bytes.len() && (bytes[*i].is_ascii_digit() || bytes[*i] == b'.' || bytes[*i] == b'e' || bytes[*i] == b'E' || bytes[*i] == b'-' || bytes[*i] == b'+') { *i += 1; }
+        std::str::from_utf8(&bytes[s0..*i]).ok()?.parse().ok()
+    };
+    let pt = |rel: bool, base: (f32, f32), x: f32, y: f32| if rel { (base.0 + x, base.1 + y) } else { (x, y) };
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c.is_ascii_alphabetic() {
+            rel = c.is_lowercase();
+            cmd = match c.to_ascii_uppercase() {
+                'M' => Cmd::M, 'L' => Cmd::L, 'H' => Cmd::H, 'V' => Cmd::V,
+                'C' => Cmd::C, 'S' => Cmd::S, 'Q' => Cmd::Q, 'T' => Cmd::T,
+                'A' => Cmd::A, 'Z' => Cmd::Z,
+                _ => Cmd::L,
+            };
+            i += 1;
+            if cmd == Cmd::Z {
+                if !cur.is_empty() { cur.push(start); }
+                pos = start;
+                prev_c2 = None; prev_q = None;
+                continue;
+            }
+            if cmd == Cmd::M {
+                if !cur.is_empty() { contours.push(std::mem::take(&mut cur)); }
+            }
+        }
+        match cmd {
+            Cmd::M => {
+                let (Some(x), Some(y)) = (read_num(bytes, &mut i), read_num(bytes, &mut i)) else { break };
+                pos = pt(rel, pos, x, y);
+                start = pos;
+                cur.push(pos);
+                cmd = Cmd::L; // subsequent pairs are implicit lineto
+                prev_c2 = None; prev_q = None;
+            }
+            Cmd::L => {
+                let (Some(x), Some(y)) = (read_num(bytes, &mut i), read_num(bytes, &mut i)) else { break };
+                pos = pt(rel, pos, x, y);
+                cur.push(pos);
+                prev_c2 = None; prev_q = None;
+            }
+            Cmd::H => {
+                let Some(x) = read_num(bytes, &mut i) else { break };
+                pos = pt(rel, pos, x, pos.1);
+                cur.push(pos);
+                prev_c2 = None; prev_q = None;
+            }
+            Cmd::V => {
+                let Some(y) = read_num(bytes, &mut i) else { break };
+                pos = pt(rel, pos, pos.0, y);
+                cur.push(pos);
+                prev_c2 = None; prev_q = None;
+            }
+            Cmd::C => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    read_num(bytes, &mut i), read_num(bytes, &mut i),
+                    read_num(bytes, &mut i), read_num(bytes, &mut i),
+                    read_num(bytes, &mut i), read_num(bytes, &mut i)) else { break };
+                let c1 = pt(rel, pos, x1, y1);
+                let c2 = pt(rel, pos, x2, y2);
+                let end = pt(rel, pos, x3, y3);
+                cubic(&mut cur, pos, c1, c2, end);
+                prev_c2 = Some(c2); prev_q = None;
+                pos = end;
+            }
+            Cmd::S => {
+                let (Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    read_num(bytes, &mut i), read_num(bytes, &mut i),
+                    read_num(bytes, &mut i), read_num(bytes, &mut i)) else { break };
+                let c1 = match prev_c2 { Some(p) => (2.0 * pos.0 - p.0, 2.0 * pos.1 - p.1), None => pos };
+                let c2 = pt(rel, pos, x2, y2);
+                let end = pt(rel, pos, x3, y3);
+                cubic(&mut cur, pos, c1, c2, end);
+                prev_c2 = Some(c2); prev_q = None;
+                pos = end;
+            }
+            Cmd::Q => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                    read_num(bytes, &mut i), read_num(bytes, &mut i),
+                    read_num(bytes, &mut i), read_num(bytes, &mut i)) else { break };
+                let c = pt(rel, pos, x1, y1);
+                let end = pt(rel, pos, x2, y2);
+                quad(&mut cur, pos, c, end);
+                prev_q = Some(c); prev_c2 = None;
+                pos = end;
+            }
+            Cmd::T => {
+                let (Some(x2), Some(y2)) = (read_num(bytes, &mut i), read_num(bytes, &mut i)) else { break };
+                let c = match prev_q { Some(p) => (2.0 * pos.0 - p.0, 2.0 * pos.1 - p.1), None => pos };
+                let end = pt(rel, pos, x2, y2);
+                quad(&mut cur, pos, c, end);
+                prev_q = Some(c); prev_c2 = None;
+                pos = end;
+            }
+            Cmd::A => {
+                let (Some(rx), Some(ry), Some(rot), Some(large), Some(sweep), Some(x), Some(y)) = (
+                    read_num(bytes, &mut i), read_num(bytes, &mut i), read_num(bytes, &mut i),
+                    read_num(bytes, &mut i), read_num(bytes, &mut i),
+                    read_num(bytes, &mut i), read_num(bytes, &mut i)) else { break };
+                let end = pt(rel, pos, x, y);
+                arc(&mut cur, pos, rx.abs().max(0.01), ry.abs().max(0.01), rot, large != 0.0, sweep != 0.0, end);
+                prev_c2 = None; prev_q = None;
+                pos = end;
+            }
+            Cmd::Z => {}
+        }
+    }
+    if !cur.is_empty() { contours.push(cur); }
+    contours
+}
+
+fn cubic(out: &mut Vec<(f32, f32)>, p0: (f32, f32), c1: (f32, f32), c2: (f32, f32), p1: (f32, f32)) {
+    let steps = 12;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        let x = u*u*u*p0.0 + 3.0*u*u*t*c1.0 + 3.0*u*t*t*c2.0 + t*t*t*p1.0;
+        let y = u*u*u*p0.1 + 3.0*u*u*t*c1.1 + 3.0*u*t*t*c2.1 + t*t*t*p1.1;
+        out.push((x, y));
+    }
+}
+fn quad(out: &mut Vec<(f32, f32)>, p0: (f32, f32), c: (f32, f32), p1: (f32, f32)) {
+    let steps = 10;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        out.push((u*u*p0.0 + 2.0*u*t*c.0 + t*t*p1.0, u*u*p0.1 + 2.0*u*t*c.1 + t*t*p1.1));
+    }
+}
+fn arc(out: &mut Vec<(f32, f32)>, from: (f32, f32), mut rx: f32, mut ry: f32, rot_deg: f32, large: bool, sweep: bool, to: (f32, f32)) {
+    let phi = rot_deg.to_radians();
+    let (sinp, cosp) = (phi.sin(), phi.cos());
+    let dx = (from.0 - to.0) / 2.0;
+    let dy = (from.1 - to.1) / 2.0;
+    let x1 = cosp * dx + sinp * dy;
+    let y1 = -sinp * dx + cosp * dy;
+    let lam = (x1*x1)/(rx*rx) + (y1*y1)/(ry*ry);
+    if lam > 1.0 { let s = lam.sqrt(); rx *= s; ry *= s; }
+    let num = (rx*rx*ry*ry - rx*rx*y1*y1 - ry*ry*x1*x1).max(0.0).sqrt();
+    let den = rx*y1*y1/ (ry) + ry*x1*x1/(rx);
+    let mut co = if den == 0.0 { 0.0 } else { num / den };
+    if large == sweep { co = -co; }
+    let cx1 = co * rx * y1 / ry;
+    let cy1 = -co * ry * x1 / rx;
+    let cx = cosp * cx1 - sinp * cy1 + (from.0 + to.0) / 2.0;
+    let cy = sinp * cx1 + cosp * cy1 + (from.1 + to.1) / 2.0;
+    let ang = |ux: f32, uy: f32, vx: f32, vy: f32| {
+        let d = ((ux*vx + uy*vy) / ((ux*ux+uy*uy).sqrt() * (vx*vx+vy*vy).sqrt())).clamp(-1.0, 1.0);
+        let a = d.acos();
+        if ux*vy - uy*vx < 0.0 { -a } else { a }
+    };
+    let theta1 = ang(1.0, 0.0, (x1 - cx1)/rx, (y1 - cy1)/ry);
+    let mut dtheta = ang((x1-cx1)/rx, (y1-cy1)/ry, (-x1-cx1)/rx, (-y1-cy1)/ry);
+    if !sweep && dtheta > 0.0 { dtheta -= std::f32::consts::TAU; }
+    if sweep && dtheta < 0.0 { dtheta += std::f32::consts::TAU; }
+    let steps = ((dtheta.abs() / (std::f32::consts::PI / 6.0)).ceil() as usize).clamp(2, 24);
+    for i in 1..=steps {
+        let t = theta1 + dtheta * i as f32 / steps as f32;
+        let (ct, st) = (t.cos(), t.sin());
+        out.push((cx + rx*ct*cosp - ry*st*sinp, cy + rx*ct*sinp + ry*st*cosp));
+    }
+}
+
+fn render_material(_key: &str, path: &str, size: u16, color: Color) -> LvCanvas {
+    let contours = parse_path(path);
+    let ss: i32 = 3;
+    let w = size as i32 * ss;
+    let scale = w as f32 / 960.0;
+    let mut grid = vec![0u8; (w * w).max(0) as usize];
+    // flatten segments
+    let mut segs: Vec<((f32, f32), (f32, f32))> = Vec::new();
+    for c in &contours {
+        if c.len() < 2 { continue; }
+        for i in 0..c.len() {
+            let a = c[i];
+            let b = c[(i + 1) % c.len()];
+            segs.push((a, b));
+        }
+    }
+    for y in 0..w {
+        let yf = (y as f32 + 0.5) / scale;
+        let mut xs: Vec<f32> = Vec::new();
+        for &((x1, y1), (x2, y2)) in &segs {
+            if (y1 <= yf && y2 > yf) || (y2 <= yf && y1 > yf) {
+                xs.push((x1 + (yf - y1) * (x2 - x1) / (y2 - y1)) * scale);
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for pair in xs.chunks(2) {
+            if pair.len() == 2 {
+                let x0 = (pair[0].ceil() as i32).clamp(0, w);
+                let x1 = (pair[1].floor() as i32).clamp(0, w);
+                for x in x0..x1 {
+                    grid[(y * w + x) as usize] = 255;
+                }
+            }
+        }
+    }
+    let mut cmds: Vec<DrawCommand> = Vec::new();
+    let sz = size as i32;
+    for y in 0..sz {
+        let mut run_start: Option<i32> = None;
+        for x in 0..=sz {
+            let alpha = if x < sz {
+                let mut sum = 0u32;
+                for sy in 0..ss {
+                    for sx in 0..ss {
+                        sum += grid[(((y*ss+sy)*w) + (x*ss+sx)) as usize] as u32;
+                    }
+                }
+                (sum / 9) as u8
+            } else { 0 };
+            if alpha == 255 {
+                if run_start.is_none() { run_start = Some(x); }
+            } else {
+                if let Some(r0) = run_start.take() {
+                    cmds.push(DrawCommand::Rect { x: r0 as i16, y: y as i16, width: (x - r0) as u16, height: 1, radius: 0, color, opacity: 255 });
+                }
+                if alpha > 0 && x < sz {
+                    cmds.push(DrawCommand::Pixel { x: x as u16, y: y as u16, color, opacity: alpha });
+                }
+            }
+        }
+    }
+    let mut frame = LvCanvas::new(size, size);
+    for d in cmds { frame = frame.draw(d); }
+    frame
+}
+
+fn material_icon(name: &str, size: u16, color: Color) -> Option<View<GuiAction>> {
+    let key: &str = match name {
+        "chat" => "forum",
+        "chevron_down" => "keyboard_arrow_down",
+        "volume_up" => "volume_up",
+        other => other,
+    };
+    let path = crate::icons_data::ICON_PATHS.iter().find(|(n, _)| *n == key).map(|(_, p)| *p)?;
+    let frame = {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        thread_local! {
+            static ICON_CACHE: RefCell<HashMap<String, LvCanvas>> = RefCell::new(HashMap::new());
+        }
+        let ck = format!("{key}|{size}|{}|{}|{}", color.r, color.g, color.b);
+        ICON_CACHE.with(|c| {
+            let mut guard = c.borrow_mut();
+            guard.entry(ck).or_insert_with(|| render_material(key, path, size, color)).clone()
+        })
+    };
+    Some(
+        canvas(frame)
+            .width(rs_lvgl_ui::px(size as i16))
+            .height(rs_lvgl_ui::px(size as i16))
+            .scrollable(false)
+            .clickable(false),
+    )
+}
+
 pub fn icon(name: &str, size: u16, color: Color) -> View<GuiAction> {
+    if let Some(v) = material_icon(name, size, color) {
+        return v;
+    }
     use rs_lvgl_ui::{label, Font};
     let glyph: Option<&str> = match name {
         "check" | "check_circle" => Some(rs_lvgl_ui::symbol::OK),

@@ -1,0 +1,194 @@
+OK [139.29ms] parts=95
+- art1_canvas: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00746 bbox=[-0.20,1.36,1.13]..[0.36,1.38,1.87] size=[0.56,0.02,0.74]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- art1_frame: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.022 bbox=[-0.25,1.36,1.08]..[0.41,1.41,1.92] size=[0.66,0.04,0.84]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- art1_hill: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00121 bbox=[-0.20,1.35,1.13]..[0.36,1.36,1.40] size=[0.56,0.01,0.27]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- art1_sun: V=72 F=38 WT=ok NM=0 B=0 g=0 vol=4.56e-4 bbox=[-0.15,1.35,1.50]..[0.12,1.36,1.77] size=[0.27,0.01,0.27]
+  tags: bottom(1) side(36) top(1)
+- art2_arch: V=88 F=172 WT=ok NM=0 B=0 g=0 vol=6.25e-4 bbox=[0.59,1.35,1.39]..[0.84,1.36,1.73] size=[0.25,0.01,0.34]
+  tags: back(23) bottom(40) front(23) left(2) right(2) side(40) top(42)
+- art2_canvas: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00370 bbox=[0.51,1.36,1.25]..[0.93,1.38,1.79] size=[0.42,0.02,0.55]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- art2_frame: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.011 bbox=[0.47,1.37,1.20]..[0.97,1.41,1.84] size=[0.50,0.04,0.64]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- book1: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00226 bbox=[-0.23,-0.44,0.78]..[0.07,-0.22,0.81] size=[0.30,0.21,0.03]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- book1_pages: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=7.98e-5 bbox=[-0.22,-0.44,0.78]..[0.06,-0.43,0.81] size=[0.28,0.01,0.03]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- book2: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00158 bbox=[-0.20,-0.42,0.81]..[0.07,-0.23,0.84] size=[0.27,0.19,0.03]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- book2_pages: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=5.86e-5 bbox=[-0.19,-0.43,0.81]..[0.06,-0.42,0.84] size=[0.26,0.01,0.02]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- book3: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00108 bbox=[-0.19,-0.41,0.84]..[0.04,-0.23,0.87] size=[0.23,0.17,0.03]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- book3_pages: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=4.40e-5 bbox=[-0.18,-0.41,0.84]..[0.04,-0.40,0.86] size=[0.22,0.01,0.02]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- cabinet: V=16 F=10 WT=ok NM=0 B=0 g=0 vol=0.233 bbox=[0.53,-0.39,0.12]..[1.11,0.39,0.64] size=[0.58,0.78,0.52]
+  tags: bevel(10) bottom(1) side(8) top(1)
+- chair_back: V=24 F=14 WT=ok NM=0 B=0 g=0 vol=0.00468 bbox=[0.16,-1.08,0.54]..[0.60,-1.00,0.82] size=[0.44,0.09,0.27]
+  tags: bevel(14) bottom(1) side(12) top(1)
+- chair_frame: V=301 F=598 WT=ok NM=0 B=0 g=0 vol=0.00616 bbox=[0.17,-1.06,0.00]..[0.59,-0.63,0.82] size=[0.42,0.43,0.82]
+  tags: back(2) bottom(162) cap_end(20) cap_start(10) front(3) left(2) right(2) side(160)
+- chair_seat: V=24 F=14 WT=ok NM=0 B=0 g=0 vol=0.00868 bbox=[0.15,-1.03,0.44]..[0.61,-0.61,0.49] size=[0.46,0.42,0.05]
+  tags: bevel(14) bottom(1) side(12) top(1)
+- clock_face: V=80 F=42 WT=ok NM=0 B=0 g=0 vol=6.85e-4 bbox=[1.17,1.36,1.47]..[1.47,1.37,1.77] size=[0.30,0.01,0.30]
+  tags: bottom(1) side(40) top(1)
+- clock_hands: V=28 F=52 WT=ok NM=0 B=0 g=0 vol=1.20e-5 bbox=[1.27,1.35,1.61]..[1.43,1.36,1.70] size=[0.16,0.00,0.09]
+  tags: back(14) bottom(4) front(14) left(8) right(8) top(4)
+- clock_rim: V=80 F=42 WT=ok NM=0 B=0 g=0 vol=0.00316 bbox=[1.15,1.37,1.45]..[1.49,1.41,1.79] size=[0.34,0.04,0.34]
+  tags: bottom(1) side(40) top(1)
+- coffee_surface: V=72 F=38 WT=ok NM=0 B=0 g=0 vol=1.49e-5 bbox=[0.47,-0.32,0.86]..[0.53,-0.26,0.86] size=[0.07,0.07,0.00]
+  tags: bottom(1) side(36) top(1)
+- croissant: V=1050 F=1992 WT=ok NM=0 B=0 g=0 vol=1.92e-4 bbox=[0.36,-0.19,0.78]..[0.48,-0.07,0.82] size=[0.12,0.11,0.04]
+  tags: surface(1992)
+- cup_rail: V=184 F=368 WT=ok NM=0 B=0 g=1 vol=1.03e-4 bbox=[-0.90,-0.07,1.16]..[-0.50,0.23,1.17] size=[0.40,0.30,0.01]
+  tags: bottom(40) side(288) top(40)
+- desk_frame: V=260 F=504 WT=ok NM=0 B=0 g=0 vol=0.025 bbox=[-1.07,-0.38,0.00]..[1.07,0.38,0.73] size=[2.15,0.77,0.73]
+  tags: back(12) bottom(124) front(12) left(8) right(8) side(208) top(132)
+- desk_top: V=24 F=14 WT=ok NM=0 B=0 g=0 vol=0.114 bbox=[-1.20,-0.47,0.72]..[1.20,0.47,0.78] size=[2.40,0.95,0.05]
+  tags: bevel(14) bottom(1) side(12) top(1)
+- drawer_fronts: V=24 F=18 WT=ok NM=0 B=0 g=0 vol=0.00348 bbox=[0.57,-0.41,0.13]..[1.07,-0.39,0.62] size=[0.50,0.02,0.49]
+  tags: back(3) bottom(3) front(3) left(3) right(3) top(3)
+- drawer_handles: V=288 F=564 WT=ok NM=0 B=0 g=0 vol=1.01e-4 bbox=[0.72,-0.43,0.23]..[0.92,-0.39,0.58] size=[0.20,0.04,0.35]
+  tags: bottom(102) side(420) top(42)
+- drip_tray: V=68 F=160 WT=ok NM=0 B=0 g=7 vol=0.00146 bbox=[-0.89,-0.30,0.78]..[-0.51,-0.10,0.80] size=[0.38,0.20,0.03]
+  tags: back(14) bevel(8) bottom(44) front(14) left(14) right(14) side(8) top(44)
+- espresso_body: V=200 F=396 WT=ok NM=0 B=0 g=0 vol=0.065 bbox=[-0.93,-0.12,0.78]..[-0.47,0.28,1.15] size=[0.46,0.40,0.38]
+  tags: back(2) bevel(154) bottom(174) front(2) left(2) right(2) side(192) top(22)
+- espresso_panel: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00150 bbox=[-0.89,-0.14,0.92]..[-0.51,-0.12,1.14] size=[0.38,0.02,0.22]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- espresso_stream: V=20 F=12 WT=ok NM=0 B=0 g=0 vol=1.27e-6 bbox=[-0.70,-0.19,0.85]..[-0.70,-0.18,0.91] size=[0.01,0.01,0.05]
+  tags: bottom(1) side(10) top(1)
+- floor: V=48 F=36 WT=ok NM=0 B=0 g=0 vol=0.613 bbox=[-1.85,-1.41,-0.06]..[1.85,1.40,0.00] size=[3.70,2.81,0.06]
+  tags: back(6) bottom(6) front(6) left(6) right(6) top(6)
+- floor_pot: V=282 F=320 WT=ok NM=0 B=0 g=0 vol=0.040 bbox=[-1.82,0.62,0.00]..[-1.22,1.22,0.50] size=[0.60,0.60,0.50]
+  tags: cap(80) profile(240)
+- foliage_a: V=2186 F=2184 WT=ok NM=0 B=0 g=0 vol=0.127 bbox=[-1.89,0.62,1.11]..[-1.13,1.22,1.65] size=[0.75,0.60,0.54]
+  tags: surface(2184)
+- foliage_b: V=2186 F=2184 WT=ok NM=0 B=0 g=0 vol=0.045 bbox=[-1.87,0.62,1.10]..[-1.37,1.08,1.48] size=[0.50,0.45,0.38]
+  tags: surface(2184)
+- foliage_c: V=2186 F=2184 WT=ok NM=0 B=0 g=0 vol=0.065 bbox=[-1.53,0.75,1.09]..[-0.97,1.23,1.55] size=[0.56,0.48,0.46]
+  tags: surface(2184)
+- foliage_d: V=1682 F=1680 WT=ok NM=0 B=0 g=0 vol=0.026 bbox=[-1.74,0.74,1.44]..[-1.30,1.10,1.76] size=[0.43,0.36,0.32]
+  tags: surface(1680)
+- foliage_e: V=1682 F=1680 WT=ok NM=0 B=0 g=0 vol=0.017 bbox=[-1.48,0.62,1.04]..[-1.12,0.94,1.32] size=[0.37,0.32,0.27]
+  tags: surface(1680)
+- gauge_face: V=64 F=34 WT=ok NM=0 B=0 g=0 vol=8.99e-6 bbox=[-0.85,-0.15,1.04]..[-0.81,-0.15,1.09] size=[0.05,0.01,0.05]
+  tags: bottom(1) side(32) top(1)
+- gauge_rim: V=64 F=34 WT=ok NM=0 B=0 g=0 vol=4.80e-5 bbox=[-0.86,-0.15,1.03]..[-0.80,-0.13,1.10] size=[0.06,0.02,0.06]
+  tags: bottom(1) side(32) top(1)
+- glass: V=216 F=428 WT=ok NM=0 B=0 g=0 vol=1.07e-4 bbox=[0.62,-0.17,0.77]..[0.70,-0.09,0.87] size=[0.08,0.08,0.10]
+  tags: bore(144) bottom(106) side(72) top(106)
+- group_head: V=64 F=34 WT=ok NM=0 B=0 g=0 vol=5.85e-4 bbox=[-0.75,-0.20,0.92]..[-0.65,-0.12,1.02] size=[0.10,0.08,0.10]
+  tags: bottom(1) side(32) top(1)
+- keyboard: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=9.61e-5 bbox=[-0.10,-0.07,0.79]..[0.20,0.04,0.79] size=[0.30,0.11,0.00]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- lamp_bulb: V=266 F=288 WT=ok NM=0 B=0 g=0 vol=8.01e-5 bbox=[0.71,0.04,1.10]..[0.77,0.09,1.16] size=[0.05,0.05,0.05]
+  tags: surface(288)
+- lamp_frame: V=552 F=1100 WT=ok NM=0 B=0 g=0 vol=7.71e-4 bbox=[0.72,0.12,0.78]..[1.06,0.39,1.26] size=[0.34,0.26,0.48]
+  tags: bottom(34) side(72) surface(844) top(48) tube(102)
+- lamp_shade: V=72 F=38 WT=ok NM=0 B=0 g=0 vol=0.00269 bbox=[0.64,-0.03,1.06]..[0.84,0.17,1.26] size=[0.21,0.21,0.21]
+  tags: bottom(1) side(36) top(1)
+- laptop_base: V=24 F=14 WT=ok NM=0 B=0 g=0 vol=0.00134 bbox=[-0.12,-0.17,0.78]..[0.22,0.07,0.79] size=[0.35,0.24,0.02]
+  tags: bevel(14) bottom(1) side(12) top(1)
+- laptop_hinge: V=32 F=18 WT=ok NM=0 B=0 g=0 vol=5.88e-5 bbox=[-0.10,0.06,0.79]..[0.20,0.08,0.80] size=[0.30,0.02,0.02]
+  tags: bottom(1) side(16) top(1)
+- laptop_lid: V=12 F=8 WT=ok NM=0 B=0 g=0 vol=9.49e-4 bbox=[-0.12,0.06,0.80]..[0.22,0.15,1.02] size=[0.35,0.08,0.22]
+  tags: bevel(8) bottom(1) side(6) top(1)
+- laptop_screen: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=2.56e-4 bbox=[-0.11,0.07,0.82]..[0.21,0.13,1.01] size=[0.32,0.07,0.19]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- milk_pitcher: V=194 F=224 WT=ok NM=0 B=0 g=0 vol=3.07e-4 bbox=[-1.12,-0.21,0.78]..[-1.02,-0.11,0.89] size=[0.09,0.09,0.11]
+  tags: cap(64) profile(160)
+- mug_body: V=144 F=284 WT=ok NM=0 B=0 g=0 vol=1.83e-4 bbox=[0.46,-0.33,0.78]..[0.54,-0.25,0.87] size=[0.08,0.08,0.10]
+  tags: bool:cavity(106) bottom(68) side(144) top(72)
+- mug_handle: V=204 F=194 WT=ok NM=0 B=0 g=0 vol=1.77e-5 bbox=[0.55,-0.30,0.78]..[0.58,-0.28,0.86] size=[0.04,0.02,0.08]
+  tags: cap_end(1) cap_start(1) tube(192)
+- notebook: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=4.94e-4 bbox=[-0.49,-0.48,0.78]..[-0.31,-0.22,0.79] size=[0.19,0.26,0.01]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- pen: V=24 F=14 WT=ok NM=0 B=0 g=0 vol=4.98e-6 bbox=[-0.38,-0.38,0.78]..[-0.34,-0.32,0.79] size=[0.05,0.07,0.01]
+  tags: cap_end(1) cap_start(1) tube(12)
+- phone: V=24 F=14 WT=ok NM=0 B=0 g=0 vol=9.55e-5 bbox=[0.62,-0.41,0.78]..[0.70,-0.26,0.78] size=[0.07,0.15,0.01]
+  tags: bevel(14) bottom(1) side(12) top(1)
+- phone_screen: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=1.74e-5 bbox=[0.63,-0.40,0.78]..[0.69,-0.27,0.79] size=[0.06,0.14,0.00]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- pitcher_handle: V=204 F=194 WT=ok NM=0 B=0 g=0 vol=1.11e-5 bbox=[-1.02,-0.17,0.79]..[-0.98,-0.15,0.88] size=[0.04,0.01,0.09]
+  tags: cap_end(1) cap_start(1) tube(192)
+- plate: V=202 F=240 WT=ok NM=0 B=0 g=0 vol=2.42e-4 bbox=[0.32,-0.23,0.78]..[0.52,-0.04,0.79] size=[0.19,0.19,0.02]
+  tags: cap(80) profile(160)
+- portafilter: V=114 F=224 WT=ok NM=0 B=0 g=0 vol=1.30e-4 bbox=[-0.74,-0.22,0.89]..[-0.66,-0.15,0.95] size=[0.08,0.08,0.06]
+  tags: bottom(82) side(112) top(30)
+- portafilter_handle: V=254 F=504 WT=ok NM=0 B=0 g=0 vol=1.91e-4 bbox=[-0.71,-0.37,0.91]..[-0.46,-0.17,0.95] size=[0.25,0.19,0.05]
+  tags: cap_start(10) surface(418) tube(76)
+- power_lights: V=120 F=66 WT=ok NM=0 B=0 g=0 vol=6.73e-6 bbox=[-0.65,-0.14,1.05]..[-0.53,-0.14,1.08] size=[0.12,0.01,0.02]
+  tags: bottom(3) side(60) top(3)
+- rug: V=16 F=10 WT=ok NM=0 B=0 g=0 vol=0.075 bbox=[-1.30,-1.23,0.00]..[1.40,0.33,0.02] size=[2.70,1.55,0.02]
+  tags: bevel(10) bottom(1) side(8) top(1)
+- rug_border: V=44 F=88 WT=ok NM=0 B=0 g=1 vol=0.00274 bbox=[-1.27,-1.19,0.02]..[1.36,0.29,0.02] size=[2.63,1.49,0.00]
+  tags: back(8) bottom(28) front(8) left(8) right(8) top(28)
+- screen_ui: V=24 F=18 WT=ok NM=0 B=0 g=0 vol=1.71e-5 bbox=[-0.12,0.08,0.91]..[0.15,0.10,0.96] size=[0.26,0.02,0.05]
+  tags: back(3) bottom(3) front(3) left(3) right(3) top(3)
+- shelf: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00547 bbox=[0.56,1.24,1.06]..[1.48,1.41,1.10] size=[0.92,0.17,0.04]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- shelf_book1: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=9.24e-4 bbox=[0.68,1.23,1.10]..[0.72,1.35,1.32] size=[0.03,0.12,0.22]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- shelf_book2: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00120 bbox=[0.72,1.23,1.10]..[0.77,1.35,1.35] size=[0.04,0.12,0.25]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- shelf_book3: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=6.69e-4 bbox=[0.77,1.24,1.10]..[0.80,1.35,1.29] size=[0.03,0.11,0.19]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- shelf_plant: V=42 F=80 WT=ok NM=0 B=0 g=0 vol=4.94e-4 bbox=[1.16,1.24,1.14]..[1.28,1.35,1.23] size=[0.12,0.10,0.08]
+  tags: surface(80)
+- shelf_plant_pot: V=48 F=26 WT=ok NM=0 B=0 g=0 vol=2.49e-4 bbox=[1.18,1.25,1.10]..[1.26,1.34,1.15] size=[0.09,0.09,0.06]
+  tags: bottom(1) side(24) top(1)
+- shot_coffee: V=64 F=34 WT=ok NM=0 B=0 g=0 vol=9.79e-6 bbox=[-0.73,-0.21,0.85]..[-0.67,-0.16,0.85] size=[0.06,0.06,0.00]
+  tags: bottom(1) side(32) top(1)
+- shot_cup: V=128 F=252 WT=ok NM=0 B=0 g=0 vol=6.98e-5 bbox=[-0.73,-0.22,0.81]..[-0.67,-0.15,0.86] size=[0.07,0.07,0.05]
+  tags: bool:cavity(94) bottom(60) side(128) top(64)
+- shot_saucer: V=64 F=34 WT=ok NM=0 B=0 g=0 vol=8.81e-5 bbox=[-0.76,-0.24,0.80]..[-0.64,-0.13,0.81] size=[0.11,0.11,0.01]
+  tags: bottom(1) side(32) top(1)
+- side_book: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.00114 bbox=[-1.48,-0.83,0.55]..[-1.24,-0.67,0.57] size=[0.24,0.17,0.03]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- side_frame: V=128 F=252 WT=ok NM=0 B=0 g=0 vol=0.00222 bbox=[-1.64,-1.04,0.00]..[-1.32,-0.72,0.52] size=[0.32,0.32,0.52]
+  tags: bottom(78) side(104) top(70)
+- side_top: V=80 F=42 WT=ok NM=0 B=0 g=0 vol=0.00613 bbox=[-1.76,-1.16,0.52]..[-1.20,-0.60,0.54] size=[0.56,0.56,0.02]
+  tags: bottom(1) side(40) top(1)
+- skirting: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.013 bbox=[-1.85,1.38,0.00]..[1.85,1.40,0.12] size=[3.70,0.03,0.12]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- soil: V=72 F=38 WT=ok NM=0 B=0 g=0 vol=0.00345 bbox=[-1.75,0.69,0.43]..[-1.29,1.16,0.45] size=[0.47,0.47,0.02]
+  tags: bottom(1) side(36) top(1)
+- steam_knob: V=288 F=146 WT=ok NM=0 B=0 g=0 vol=3.76e-5 bbox=[-0.47,0.17,1.07]..[-0.45,0.23,1.13] size=[0.02,0.06,0.06]
+  tags: bottom(1) side(144) top(1)
+- steam_wand: V=68 F=44 WT=ok NM=0 B=0 g=0 vol=2.83e-5 bbox=[-0.47,-0.11,0.83]..[-0.39,0.03,1.03] size=[0.08,0.14,0.20]
+  tags: bottom(1) cap_end(1) cap_start(1) side(16) top(1) tube(24)
+- stem_heads: V=534 F=576 WT=ok NM=0 B=0 g=0 vol=9.24e-5 bbox=[-1.65,-1.03,0.98]..[-1.41,-0.87,1.11] size=[0.25,0.17,0.13]
+  tags: surface(576)
+- stems: V=89 F=174 WT=ok NM=0 B=0 g=0 vol=4.30e-5 bbox=[-1.64,-1.02,0.74]..[-1.42,-0.88,1.06] size=[0.22,0.14,0.32]
+  tags: cap_end(30) cap_start(22) tube(122)
+- succulent: V=162 F=320 WT=ok NM=0 B=0 g=0 vol=1.90e-4 bbox=[0.98,-0.34,0.81]..[1.10,-0.26,0.87] size=[0.12,0.08,0.06]
+  tags: surface(320)
+- succulent_pot: V=56 F=30 WT=ok NM=0 B=0 g=0 vol=2.06e-4 bbox=[1.00,-0.34,0.78]..[1.08,-0.26,0.83] size=[0.08,0.08,0.05]
+  tags: bottom(1) side(28) top(1)
+- trackpad: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=1.26e-5 bbox=[-0.00,-0.15,0.79]..[0.10,-0.09,0.79] size=[0.11,0.06,0.00]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- trunk: V=92 F=180 WT=ok NM=0 B=0 g=0 vol=0.00201 bbox=[-1.76,0.85,0.44]..[-1.28,0.99,1.31] size=[0.48,0.15,0.87]
+  tags: cap_end(30) cap_start(10) tube(140)
+- vase: V=290 F=324 WT=ok NM=0 B=0 g=0 vol=0.00280 bbox=[-1.62,-1.02,0.55]..[-1.48,-0.88,0.81] size=[0.14,0.14,0.26]
+  tags: cap(72) profile(252)
+- wall: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.716 bbox=[-1.85,1.41,0.00]..[1.85,1.49,2.15] size=[3.70,0.09,2.15]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- warmer_cup: V=128 F=252 WT=ok NM=0 B=0 g=0 vol=6.98e-5 bbox=[-0.83,0.14,1.15]..[-0.77,0.20,1.20] size=[0.07,0.07,0.05]
+  tags: bool:cavity(94) bottom(60) side(128) top(64)
+- warmer_cup2: V=128 F=252 WT=ok NM=0 B=0 g=0 vol=6.98e-5 bbox=[-0.63,0.14,1.15]..[-0.57,0.20,1.20] size=[0.07,0.07,0.05]
+  tags: bool:cavity(94) bottom(60) side(128) top(64)
+- water: V=72 F=38 WT=ok NM=0 B=0 g=0 vol=1.23e-4 bbox=[0.63,-0.16,0.83]..[0.69,-0.10,0.87] size=[0.07,0.07,0.03]
+  tags: bottom(1) side(36) top(1)
+- window_frame: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.044 bbox=[-1.44,1.35,0.89]..[-0.60,1.40,1.94] size=[0.84,0.05,1.05]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+- window_muntins: V=24 F=22 WT=ok NM=0 B=0 g=0 vol=5.42e-4 bbox=[-1.38,1.34,0.96]..[-0.66,1.35,1.88] size=[0.72,0.01,0.92]
+  tags: back(5) bottom(3) front(5) left(3) right(3) top(3)
+- window_pane: V=8 F=6 WT=ok NM=0 B=0 g=0 vol=0.013 bbox=[-1.38,1.35,0.96]..[-0.66,1.37,1.88] size=[0.72,0.02,0.92]
+  tags: back(1) bottom(1) front(1) left(1) right(1) top(1)
+diff: +art1_canvas (vol=0.00746); +art1_frame (vol=0.022); +art1_hill (vol=0.00121); +art1_sun (vol=4.56e-4); +art2_arch (vol=6.25e-4); +art2_canvas (vol=0.00370); +art2_frame (vol=0.011); +book1 (vol=0.00226); +book1_pages (vol=7.98e-5); +book2 (vol=0.00158); +book2_pages (vol=5.86e-5); +book3 (vol=0.00108); +book3_pages (vol=4.40e-5); +cabinet (vol=0.233); +chair_back (vol=0.00468); +chair_frame (vol=0.00616); +chair_seat (vol=0.00868); +clock_face (vol=6.85e-4); +clock_hands (vol=1.20e-5); +clock_rim (vol=0.00316); +coffee_surface (vol=1.49e-5); +croissant (vol=1.92e-4); +cup_rail (vol=1.03e-4); +desk_frame (vol=0.025); +desk_top (vol=0.114); +drawer_fronts (vol=0.00348); +drawer_handles (vol=1.01e-4); +drip_tray (vol=0.00146); +espresso_body (vol=0.065); +espresso_panel (vol=0.00150); +espresso_stream (vol=1.27e-6); +floor (vol=0.613); +floor_pot (vol=0.040); +foliage_a (vol=0.127); +foliage_b (vol=0.045); +foliage_c (vol=0.065); +foliage_d (vol=0.026); +foliage_e (vol=0.017); +gauge_face (vol=8.99e-6); +gauge_rim (vol=4.80e-5); +glass (vol=1.07e-4); +group_head (vol=5.85e-4); +keyboard (vol=9.61e-5); +lamp_bulb (vol=8.01e-5); +lamp_frame (vol=7.71e-4); +lamp_shade (vol=0.00269); +laptop_base (vol=0.00134); +laptop_hinge (vol=5.88e-5); +laptop_lid (vol=9.49e-4); +laptop_screen (vol=2.56e-4); +milk_pitcher (vol=3.07e-4); +mug_body (vol=1.83e-4); +mug_handle (vol=1.77e-5); +notebook (vol=4.94e-4); +pen (vol=4.98e-6); +phone (vol=9.55e-5); +phone_screen (vol=1.74e-5); +pitcher_handle (vol=1.11e-5); +plate (vol=2.42e-4); +portafilter (vol=1.30e-4); +portafilter_handle (vol=1.91e-4); +power_lights (vol=6.73e-6); +rug (vol=0.075); +rug_border (vol=0.00274); +screen_ui (vol=1.71e-5); +shelf (vol=0.00547); +shelf_book1 (vol=9.24e-4); +shelf_book2 (vol=0.00120); +shelf_book3 (vol=6.69e-4); +shelf_plant (vol=4.94e-4); +shelf_plant_pot (vol=2.49e-4); +shot_coffee (vol=9.79e-6); +shot_cup (vol=6.98e-5); +shot_saucer (vol=8.81e-5); +side_book (vol=0.00114); +side_frame (vol=0.00222); +side_top (vol=0.00613); +skirting (vol=0.013); +soil (vol=0.00345); +steam_knob (vol=3.76e-5); +steam_wand (vol=2.83e-5); +stem_heads (vol=9.24e-5); +stems (vol=4.30e-5); +succulent (vol=1.90e-4); +succulent_pot (vol=2.06e-4); +trackpad (vol=1.26e-5); +trunk (vol=0.00201); +vase (vol=0.00280); +wall (vol=0.716); +warmer_cup (vol=6.98e-5); +warmer_cup2 (vol=6.98e-5); +water (vol=1.23e-4); +window_frame (vol=0.044); +window_muntins (vol=5.42e-4); +window_pane (vol=0.013)
+query: section(desk_top, z=0.750): loops=1 area=2.2798 perim=6.6775 xy=[-1.200,-0.475]..[1.200,0.475] size=[2.400,0.950]
+query: clearance(espresso_body, laptop_base): CLEAR min_dist=0.3450 closest_a=[-0.470,-0.092,0.795] closest_b=[-0.125,-0.092,0.791]

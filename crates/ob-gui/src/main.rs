@@ -6,6 +6,7 @@
 //! Closing the GUI leaves the daemon running in the background.
 
 mod bot;
+mod icons_data;
 mod pages;
 mod settings;
 mod state;

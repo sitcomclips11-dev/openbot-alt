@@ -9,7 +9,7 @@ managed CLI downloads with hourly update checks, phone control — rebuilt as:
 | Piece | Upstream openbot | This project |
 |---|---|---|
 | Daemon / host | Electron main + TS backend + SQLite | **`openbotd`**: single Rust binary (axum/tokio), loopback HTTP+WS, headless/systemd |
-| Desktop GUI | Electron + SolidJS (Chromium) | **`openbot-gui`**: native **LVGL 9.6** (`rs_lvgl_ui` declarative layer on LVGL's SDL2 host driver; 5.8 MB release binary), dynamic-island notch + AgentDock as in-window top-layer overlays |
+| Desktop GUI | Electron + SolidJS (Chromium) | **`openbot-gui`**: native **LVGL 9.6** (`rs_lvgl_ui` declarative layer on LVGL's SDL2 host driver; Liberation Sans TTF text via TinyTTF, Material Symbols icons rendered natively, neutral-black theme), dynamic-island notch + AgentDock as in-window top-layer overlays |
 | Mobile app | Expo/React Native | **Kotlin + Jetpack Compose** (`android/`), QR pairing, on-device STT |
 | Bot avatar | Bloub SVG (`@norbert_bodziony/bloub`, MIT) | Same Bloub shapes/poses/expressions ported to Rust (LVGL canvas polygons) and Kotlin (Compose Canvas), layered gradients/specular for the 3D plush look |
 | Dictation animation | — | opencode-android **DotScope** LED oscilloscope + hold-to-talk circle (ported specs) |

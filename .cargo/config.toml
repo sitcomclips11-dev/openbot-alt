@@ -1,0 +1,4 @@
+[build]
+
+[env]
+LVGL_CONFIG_PATH = { value = "crates/ob-gui/lv_conf.h", relative = true }
