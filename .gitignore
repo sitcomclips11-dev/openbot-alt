@@ -10,3 +10,4 @@ DOWNLOADED_FROM.txt
 
 # stray generated artifacts
 sculta-scene/
+sculta-*/
