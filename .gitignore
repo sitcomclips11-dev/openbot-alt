@@ -7,3 +7,6 @@ android/keystore.properties
 *.keystore
 *.part
 DOWNLOADED_FROM.txt
+
+# stray generated artifacts
+sculta-scene/
